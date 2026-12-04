@@ -53,15 +53,8 @@ export function scanFeatures(dir: string): ScenarioInfo[] {
     const visit = (children: typeof feature.children, inherited: string[], background: ScenarioInfo['steps']) => {
       let bg = background;
       for (const child of children) {
-        if (child.background) bg = toSteps(child.background.steps);
-        if (child.rule) {
-          const ruleBg = child.rule.children.find((c) => c.background)?.background;
-          visit(
-            child.rule.children,
-            [...inherited, ...tagNames(child.rule.tags)],
-            ruleBg ? [...bg, ...toSteps(ruleBg.steps)] : bg,
-          );
-        }
+        if (child.background) bg = [...background, ...toSteps(child.background.steps)];
+        if (child.rule) visit(child.rule.children, [...inherited, ...tagNames(child.rule.tags)], bg);
         const sc = child.scenario;
         if (!sc) continue;
         const lastTag = sc.tags.length ? sc.tags[sc.tags.length - 1]! : undefined;

@@ -21,4 +21,9 @@ describe('addTag', () => {
     const c = 'Feature: x\r\n  @a\r\n  Scenario: s\r\n';
     expect(addTag(c, 3, 2, '@TC-9')).toBe('Feature: x\r\n  @a @TC-9\r\n  Scenario: s\r\n');
   });
+
+  it('inserta antes de un comentario final y conserva los espacios', () => {
+    expect(addTag('F\n  @a @b # nota\n  Scenario: s\n', 3, 2, '@TC-9')).toBe('F\n  @a @b @TC-9 # nota\n  Scenario: s\n');
+    expect(addTag('F\n  @a  \n  Scenario: s\n', 3, 2, '@TC-9')).toBe('F\n  @a @TC-9  \n  Scenario: s\n');
+  });
 });

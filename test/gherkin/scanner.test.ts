@@ -36,4 +36,10 @@ describe('scanFeatures', () => {
     expect(es[0]!.name).toBe('Entrar');
     expect(es[0]!.steps[0]).toMatchObject({ keyword: 'Dado', type: 'Context' });
   });
+
+  it('combina el Background del feature y el de la regla', () => {
+    const r = all.filter((s) => s.file.endsWith('rule.feature'));
+    expect(r).toHaveLength(1);
+    expect(r[0]!.steps.map((s) => s.text)).toEqual(['fondo del feature', 'fondo de la regla', 'actuo']);
+  });
 });
