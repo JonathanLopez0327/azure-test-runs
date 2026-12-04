@@ -77,8 +77,8 @@ describe('publishPending', () => {
   it('archivo con 2 resultados sin runId: crea el run, sube 2, lo cierra y borra el archivo', async () => {
     const path = writePending(dir, file([result(101), result(102)]));
     const { client, calls } = fakeClient();
-    const out = await publishPending({ dir, client, log });
-    expect(out).toEqual({ files: 1, uploaded: 2, remaining: 0, deleted: [path] });
+    const out = await publishPending({ dir, root: dir, client, log });
+    expect(out).toEqual({ files: 1, uploaded: 2, remaining: 0, unclosedRuns: 0, deleted: [path] });
     expect(existsSync(path)).toBe(false);
     const created = calls.find((c) => c.method === 'POST' && c.path === 'test/runs');
     expect(created?.body).toMatchObject({ name: 'mi run', comment: '[azure-testruns:live-x]' });
@@ -90,7 +90,7 @@ describe('publishPending', () => {
   it('con runId no crea otro run; con resultId actualiza en vez de agregar', async () => {
     writePending(dir, file([result(101, { resultId: 77 })], 123));
     const { client, calls } = fakeClient();
-    const out = await publishPending({ dir, client, log });
+    const out = await publishPending({ dir, root: dir, client, log });
     expect(out.remaining).toBe(0);
     expect(calls.some((c) => c.method === 'POST' && c.path === 'test/runs')).toBe(false);
     expect(calls.filter(isAdd)).toHaveLength(0);
@@ -103,7 +103,7 @@ describe('publishPending', () => {
     const path = writePending(dir, file([result(101), result(102)]));
     let adds = 0;
     const { client, calls } = fakeClient((c) => (isAdd(c) && ++adds === 2 ? new AzureError(503, '503') : undefined));
-    const out = await publishPending({ dir, client, log });
+    const out = await publishPending({ dir, root: dir, client, log });
     expect(out).toMatchObject({ files: 1, uploaded: 1, remaining: 1, deleted: [] });
     const [kept] = readPendingFiles(dir, () => undefined);
     expect(kept!.path).toBe(path);
@@ -115,7 +115,7 @@ describe('publishPending', () => {
   it('addInFlight con runId: si el resultado ya existe para el point, actualiza sin duplicar', async () => {
     writePending(dir, file([result(101, { addInFlight: true })], 123));
     const { client, calls } = fakeClient(undefined, [{ id: 31, testPoint: { id: '1010' } }]);
-    const out = await publishPending({ dir, client, log });
+    const out = await publishPending({ dir, root: dir, client, log });
     expect(out).toMatchObject({ uploaded: 1, remaining: 0 });
     expect(calls.filter(isAdd)).toHaveLength(0);
     expect(calls.find((c) => c.method === 'PATCH' && c.path === 'test/Runs/123/results')?.body).toEqual([
@@ -126,7 +126,7 @@ describe('publishPending', () => {
   it('addInFlight sin resultado previo en el run: agrega', async () => {
     writePending(dir, file([result(101, { addInFlight: true })], 123));
     const { client, calls } = fakeClient(undefined, []);
-    await publishPending({ dir, client, log });
+    await publishPending({ dir, root: dir, client, log });
     expect(calls.filter(isAdd)).toHaveLength(1);
   });
 
@@ -135,7 +135,7 @@ describe('publishPending', () => {
     const second = writePending(dir, { ...file([result(102)]), createdAt: '2026-12-04T11:00:00.000Z' });
     const before = readPendingFiles(dir, () => undefined).find((f) => f.path === second)!.file;
     const { client, calls } = fakeClient((c) => (c.method === 'POST' && c.path === 'test/runs' ? new AzureError(401, 'no') : undefined));
-    const out = await publishPending({ dir, client, log });
+    const out = await publishPending({ dir, root: dir, client, log });
     expect(out.uploaded).toBe(0);
     expect(out.remaining).toBe(2);
     expect(out.deleted).toEqual([]);
@@ -157,14 +157,60 @@ describe('publishPending', () => {
       ]),
     );
     const { client, calls } = fakeClient();
-    const out = await publishPending({ dir: sub, client, log });
+    const out = await publishPending({ dir: sub, root: dir, client, log });
     expect(out).toMatchObject({ uploaded: 2, remaining: 0 });
     expect(calls.filter((c) => c.path.includes('/attachments'))).toHaveLength(1);
   });
 
   it('carpeta vacía o inexistente: nada que hacer', async () => {
     const { client, calls } = fakeClient();
-    expect(await publishPending({ dir: join(dir, 'no'), client, log })).toEqual({ files: 0, uploaded: 0, remaining: 0, deleted: [] });
+    expect(await publishPending({ dir: join(dir, 'no'), root: dir, client, log })).toEqual({
+      files: 0,
+      uploaded: 0,
+      remaining: 0,
+      unclosedRuns: 0,
+      deleted: [],
+    });
     expect(calls).toHaveLength(0);
+  });
+
+  it('captura fuera de la raíz: no se sube y el resultado sí', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'pp-out-'));
+    try {
+      const png = join(outside, 'ajena.png');
+      writeFileSync(png, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('x')]));
+      const root = join(dir, 'raiz');
+      const sub = join(root, 'pend');
+      writePending(sub, file([result(101, { outcome: 'Failed', screenshot: png })]));
+      const { client, calls } = fakeClient();
+      const out = await publishPending({ dir: sub, root, client, log });
+      expect(out).toMatchObject({ uploaded: 1, remaining: 0 });
+      expect(calls.filter((c) => c.path.includes('/attachments'))).toHaveLength(0);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('resultado sin point: va a unlinkable, no cuenta como pendiente y el resto sube y cierra el run', async () => {
+    const path = writePending(dir, file([result(999), result(102)]));
+    const { client, calls } = fakeClient();
+    const base = client.request.bind(client);
+    client.request = (async (method: string, p: string, o?: { query?: Record<string, unknown> }) =>
+      method === 'GET' && p.includes('/TestPoint') && o?.query?.testCaseId === 999 ? { value: [] } : base(method, p, o as never)) as AzureClient['request'];
+    const out = await publishPending({ dir, root: dir, client, log });
+    expect(out).toMatchObject({ uploaded: 1, remaining: 0, unclosedRuns: 0, deleted: [] });
+    expect(calls.some(isComplete)).toBe(true);
+    expect(lines.join('\n')).toContain(`TC-999 no tiene punto en la suite 11; no se puede subir. Quedó en ${path} (unlinkable).`);
+    const [kept] = readPendingFiles(dir, () => undefined);
+    expect(kept!.file.results).toEqual([]);
+    expect(kept!.file.runs).toEqual([]);
+    expect(kept!.file.unlinkable?.map((r) => r.testCaseId)).toEqual([999]);
+  });
+
+  it('un run que no se pudo cerrar se informa aparte de los resultados', async () => {
+    writePending(dir, file([result(101)]));
+    const { client } = fakeClient((c) => (isComplete(c) ? new AzureError(503, 'x') : undefined));
+    const out = await publishPending({ dir, root: dir, client, log });
+    expect(out).toMatchObject({ uploaded: 1, remaining: 0, unclosedRuns: 1, deleted: [] });
   });
 });

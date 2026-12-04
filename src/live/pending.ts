@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Outcome } from '../links.js';
 
@@ -29,33 +29,51 @@ export interface PendingFile {
   runComment: string;
   runs: { planId: number; runId?: number; name: string }[];
   results: PendingResult[];
+  /** Resultados cuyo caso no tiene point en la suite: no se pueden subir y no cuentan como pendientes. */
+  unlinkable?: PendingResult[];
+}
+
+/** Escritura atómica: archivo temporal y renombrado, para no dejar JSON a medias. */
+function writeAtomic(path: string, file: PendingFile): void {
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(file, null, 2)}\n`);
+  renameSync(tmp, path);
 }
 
 /** Guarda el archivo (crea la carpeta) y devuelve su ruta. No recibe ni escribe el PAT. */
 export function writePending(dir: string, file: PendingFile): string {
   mkdirSync(dir, { recursive: true });
   const base = `${file.createdAt.replace(/:/g, '-')}-${process.pid}`;
-  const body = `${JSON.stringify(file, null, 2)}\n`;
   for (let n = 0; ; n++) {
     const path = join(dir, `${base}${n === 0 ? '' : `-${n}`}.json`);
-    try {
-      writeFileSync(path, body, { flag: 'wx' });
-      return path;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-    }
+    if (existsSync(path)) continue;
+    writeAtomic(path, file);
+    return path;
   }
 }
 
 /** Reescribe un archivo existente (progreso parcial de `publish-pending`). */
 export function rewritePending(path: string, file: PendingFile): void {
-  writeFileSync(path, `${JSON.stringify(file, null, 2)}\n`);
+  writeAtomic(path, file);
 }
 
 function isPendingFile(v: unknown): v is PendingFile {
   if (typeof v !== 'object' || v === null) return false;
   const f = v as Record<string, unknown>;
-  return f.version === 1 && Array.isArray(f.runs) && Array.isArray(f.results) && typeof f.runComment === 'string';
+  if (f.version !== 1 || !Array.isArray(f.runs) || !Array.isArray(f.results) || typeof f.runComment !== 'string') return false;
+  if (f.unlinkable !== undefined && !Array.isArray(f.unlinkable)) return false;
+  const validRun = (r: unknown): boolean => typeof r === 'object' && r !== null && typeof (r as { planId?: unknown }).planId === 'number';
+  const validResult = (r: unknown): boolean => {
+    if (typeof r !== 'object' || r === null) return false;
+    const x = r as Record<string, unknown>;
+    return (
+      typeof x.planId === 'number' &&
+      typeof x.suiteId === 'number' &&
+      typeof x.testCaseId === 'number' &&
+      (x.screenshot === undefined || typeof x.screenshot === 'string')
+    );
+  };
+  return f.runs.every(validRun) && f.results.every(validResult) && (f.unlinkable ?? []).every(validResult);
 }
 
 /** Lee los archivos de la carpeta en orden cronológico; avisa e ignora los inválidos. */

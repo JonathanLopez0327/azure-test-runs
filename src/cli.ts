@@ -79,7 +79,16 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     if (values.help) return showHelp(0);
     if (command === 'publish-pending') {
       const dir = resolve(cwd, values.dir ?? PENDING_DIR);
-      if (readPendingFiles(dir, log).length === 0) {
+      let ignored = 0;
+      const entries = readPendingFiles(dir, (m) => {
+        ignored++;
+        log(m);
+      });
+      if (entries.length === 0) {
+        if (ignored > 0) {
+          log(`Se ignoraron ${ignored} archivo(s) inválido(s) en ${dir}; no hay nada que subir. Revíselos o bórrelos.`);
+          return 1;
+        }
         log('No hay resultados pendientes.');
         return 0;
       }
@@ -90,9 +99,13 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         pat: readPat(env),
         ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
       });
-      const out = await publishPending({ dir, client, log });
-      log(`Pendientes: ${out.files} archivo(s), ${out.uploaded} resultado(s) subido(s), ${out.remaining} sin subir.`);
-      return out.remaining === 0 ? 0 : 1;
+      const out = await publishPending({ dir, root: cwd, entries, client, log });
+      log(
+        `Pendientes: ${out.files} archivo(s), ${out.uploaded} resultado(s) subido(s), ${out.remaining} sin subir` +
+          (out.unclosedRuns > 0 ? `, runs sin cerrar: ${out.unclosedRuns}` : '') +
+          '.',
+      );
+      return out.remaining === 0 && out.unclosedRuns === 0 && ignored === 0 ? 0 : 1;
     }
     if (positionals.length === 0) {
       log(command === 'publish' ? 'Indique al menos una carpeta de resultados de Allure.' : 'Indique la carpeta de features.');

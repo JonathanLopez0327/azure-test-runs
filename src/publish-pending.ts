@@ -1,5 +1,4 @@
 import { rmSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
 import { isAuthFailure, type AzureClient } from './azure/client.js';
 import {
   addResults,
@@ -16,6 +15,10 @@ import { readPendingFiles, rewritePending, type PendingFile, type PendingResult 
 
 export interface PublishPendingOptions {
   dir: string;
+  /** Raíz de la suite: las capturas deben quedar dentro. */
+  root: string;
+  /** Archivos ya leídos (evita leer y avisar dos veces). */
+  entries?: { path: string; file: PendingFile }[];
   client: AzureClient;
   log: (line: string) => void;
 }
@@ -24,6 +27,8 @@ export interface PublishPendingSummary {
   files: number;
   uploaded: number;
   remaining: number;
+  /** Runs que no se pudieron cerrar (aparte de los resultados pendientes). */
+  unclosedRuns: number;
   deleted: string[];
 }
 
@@ -56,8 +61,8 @@ function fieldsOf(r: PendingResult) {
 /** Sube los archivos de pendientes; borra cada uno solo si todo subió y reescribe lo que falte. */
 export async function publishPending(opts: PublishPendingOptions): Promise<PublishPendingSummary> {
   const { client, log } = opts;
-  const entries = readPendingFiles(opts.dir, log);
-  const summary: PublishPendingSummary = { files: entries.length, uploaded: 0, remaining: 0, deleted: [] };
+  const entries = opts.entries ?? readPendingFiles(opts.dir, log);
+  const summary: PublishPendingSummary = { files: entries.length, uploaded: 0, remaining: 0, unclosedRuns: 0, deleted: [] };
   const points = new Map<string, number | null>();
 
   for (let i = 0; i < entries.length; i++) {
@@ -67,6 +72,7 @@ export async function publishPending(opts: PublishPendingOptions): Promise<Publi
     const failedPlans = new Set<number>();
     const existingByRun = new Map<number, Map<number, number>>();
     const kept: PendingResult[] = [];
+    const unlinkable: PendingResult[] = [...(file.unlinkable ?? [])];
     let authFailed = false;
 
     const ensureRun = async (planId: number): Promise<number | undefined> => {
@@ -103,9 +109,8 @@ export async function publishPending(opts: PublishPendingOptions): Promise<Publi
           points.set(key, pointId);
         }
         if (pointId === null) {
-          log(`Plan ${r.planId}: TC-${r.testCaseId} no tiene punto en la suite ${r.suiteId}; queda pendiente.`);
-          failedPlans.add(r.planId);
-          kept.push(keep);
+          log(`TC-${r.testCaseId} no tiene punto en la suite ${r.suiteId}; no se puede subir. Quedó en ${path} (unlinkable).`);
+          unlinkable.push(r);
           continue;
         }
 
@@ -135,7 +140,7 @@ export async function publishPending(opts: PublishPendingOptions): Promise<Publi
         delete keep.addInFlight;
 
         if (r.outcome === 'Failed' && r.screenshot) {
-          const shot = safeScreenshot(dirname(resolve(r.screenshot)), basename(r.screenshot));
+          const shot = safeScreenshot(opts.root, r.screenshot);
           if (shot) await addResultScreenshot(client, runId, resultId, shot);
         }
         summary.uploaded++;
@@ -171,18 +176,25 @@ export async function publishPending(opts: PublishPendingOptions): Promise<Publi
         }
       }
       runs.push(entry);
+      if (!failedPlans.has(run.planId)) summary.unclosedRuns++;
     }
 
-    if (kept.length === 0 && runs.length === 0) {
+    if (kept.length === 0 && runs.length === 0 && unlinkable.length === 0) {
       rmSync(path, { force: true });
       summary.deleted.push(path);
     } else {
-      rewritePending(path, { ...file, runs, results: kept });
-      summary.remaining += Math.max(kept.length, 1);
+      const next: PendingFile = { ...file, runs, results: kept };
+      if (unlinkable.length > 0) next.unlinkable = unlinkable;
+      else delete next.unlinkable;
+      rewritePending(path, next);
+      summary.remaining += kept.length;
     }
 
     if (authFailed) {
-      for (const rest of entries.slice(i + 1)) summary.remaining += Math.max(rest.file.results.length, 1);
+      for (const rest of entries.slice(i + 1)) {
+        summary.remaining += rest.file.results.length;
+        if (rest.file.results.length === 0) summary.unclosedRuns += rest.file.runs.length;
+      }
       break;
     }
   }

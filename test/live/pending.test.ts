@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readPendingFiles, writePending, type PendingFile } from '../../src/live/pending.js';
+import { readPendingFiles, rewritePending, writePending, type PendingFile } from '../../src/live/pending.js';
 
 let dir: string;
 beforeEach(() => {
@@ -67,5 +67,26 @@ describe('pending', () => {
     expect(read.map((r) => r.path)).toEqual([good]);
     expect(warnings).toHaveLength(2);
     expect(warnings.join('\n')).toContain('roto.json');
+  });
+
+  it('ignora un .tmp sobrante y no deja .tmp tras escribir', () => {
+    const path = writePending(dir, sample());
+    writeFileSync(`${path}.tmp`, '{medio');
+    rewritePending(path, sample());
+    const warnings: string[] = [];
+    expect(readPendingFiles(dir, (m) => warnings.push(m)).map((r) => r.path)).toEqual([path]);
+    expect(warnings).toEqual([]);
+  });
+
+  it('rechaza archivos con ids que no son numéricos o captura que no es texto', () => {
+    const bad = sample();
+    (bad.results[0] as unknown as Record<string, unknown>).testCaseId = '101';
+    writeFileSync(join(dir, 'a.json'), JSON.stringify(bad));
+    const bad2 = sample();
+    (bad2.results[0] as unknown as Record<string, unknown>).screenshot = 5;
+    writeFileSync(join(dir, 'b.json'), JSON.stringify(bad2));
+    const warnings: string[] = [];
+    expect(readPendingFiles(dir, (m) => warnings.push(m))).toEqual([]);
+    expect(warnings).toHaveLength(2);
   });
 });

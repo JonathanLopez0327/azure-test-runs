@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -175,6 +175,16 @@ describe('cli', () => {
       });
       expect(code).toBe(1);
       expect(text()).not.toContain(PAT);
+    });
+  
+    it('solo archivos inválidos: mensaje distinto y 1', async () => {
+      const dir = join(cwd, 'azure-testruns-pending');
+      mkdirSync(dir);
+      writeFileSync(join(dir, 'roto.json'), '{x');
+      const code = await main(['publish-pending'], { env: { AZURE_DEVOPS_PAT: PAT }, cwd, log });
+      expect(code).toBe(1);
+      expect(text()).toContain('inválido');
+      expect(text()).not.toContain('No hay resultados pendientes.');
     });
   });
 });
