@@ -1,0 +1,84 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { main } from '../src/cli.js';
+
+const allure = fileURLToPath(new URL('./fixtures/allure-playwright', import.meta.url));
+const features = fileURLToPath(new URL('./fixtures/features', import.meta.url));
+const PAT = 'super-secret-pat';
+
+let cwd: string;
+let lines: string[];
+const log = (l: string): void => void lines.push(l);
+const text = (): string => lines.join('\n');
+
+beforeEach(() => {
+  cwd = mkdtempSync(join(tmpdir(), 'cli-'));
+  writeFileSync(join(cwd, 'azure-testruns.config.json'), JSON.stringify({ organization: 'org', project: 'proj' }));
+  writeFileSync(join(cwd, 'package.json'), JSON.stringify({ name: 'mi-suite' }));
+  lines = [];
+});
+afterEach(() => rmSync(cwd, { recursive: true, force: true }));
+
+describe('cli', () => {
+  it('sin PAT devuelve 1 y no llama a fetch', async () => {
+    const fetchImpl = vi.fn();
+    const code = await main(['publish', 'x'], { env: {}, cwd, log, fetchImpl: fetchImpl as unknown as typeof fetch });
+    expect(code).toBe(1);
+    expect(text()).toContain('Falta la variable de entorno AZURE_DEVOPS_PAT.');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('publish --dry-run devuelve 0', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ value: [{ id: 7, configuration: { name: 'Default' } }] }), { status: 200 }));
+    const code = await main(['publish', allure, '--dry-run'], {
+      env: { AZURE_DEVOPS_PAT: PAT },
+      cwd,
+      log,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(code).toBe(0);
+    expect(text()).toContain('dry-run');
+  });
+
+  it('sync-cases sin --apply informa cuántos casos crearía', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cli-feat-'));
+    cpSync(features, dir, { recursive: true });
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ value: [] }), { status: 200 }));
+    const code = await main(['sync-cases', dir], {
+      env: { AZURE_DEVOPS_PAT: PAT },
+      cwd,
+      log,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    rmSync(dir, { recursive: true, force: true });
+    expect(code).toBe(0);
+    expect(text()).toMatch(/crearía: [1-9]/);
+  });
+
+  it('comando desconocido devuelve 1 con la ayuda', async () => {
+    expect(await main(['nada'], { env: {}, cwd, log })).toBe(1);
+    expect(text()).toContain('Uso:');
+  });
+
+  it('--help devuelve 0', async () => {
+    expect(await main(['--help'], { env: {}, cwd, log })).toBe(0);
+    expect(text()).toContain('publish');
+    expect(text()).toContain('sync-cases');
+  });
+
+  it('un 401 de Azure devuelve 1 sin filtrar el PAT', async () => {
+    const fetchImpl = vi.fn(async () => new Response('no autorizado', { status: 401 }));
+    const code = await main(['publish', allure], {
+      env: { AZURE_DEVOPS_PAT: PAT },
+      cwd,
+      log,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(code).toBe(1);
+    expect(text()).toContain('401');
+    expect(text()).not.toContain(PAT);
+  });
+});
