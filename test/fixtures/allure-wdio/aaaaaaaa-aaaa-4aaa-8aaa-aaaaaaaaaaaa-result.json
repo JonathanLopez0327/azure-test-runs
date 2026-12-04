@@ -1,0 +1,59 @@
+{
+  "uuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "name": "Consultar saldo",
+  "historyId": "wdio-passed",
+  "status": "passed",
+  "stage": "finished",
+  "steps": [
+    {
+      "name": "Given abro la app",
+      "status": "passed",
+      "stage": "finished",
+      "steps": [],
+      "attachments": [],
+      "parameters": [],
+      "start": 1,
+      "stop": 2
+    }
+  ],
+  "attachments": [],
+  "parameters": [],
+  "labels": [
+    {
+      "name": "language",
+      "value": "javascript"
+    },
+    {
+      "name": "framework",
+      "value": "wdio"
+    },
+    {
+      "name": "feature",
+      "value": "Saldos"
+    },
+    {
+      "name": "tag",
+      "value": "@plan-10"
+    },
+    {
+      "name": "tag",
+      "value": "@suite-20"
+    },
+    {
+      "name": "tag",
+      "value": "@TC-40"
+    },
+    {
+      "name": "host",
+      "value": "host-ejemplo"
+    },
+    {
+      "name": "thread",
+      "value": "0-0"
+    }
+  ],
+  "links": [],
+  "start": 100,
+  "stop": 200,
+  "fullName": "Saldos: Consultar saldo"
+}

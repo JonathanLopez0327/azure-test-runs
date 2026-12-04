@@ -1,0 +1,121 @@
+{
+  "uuid": "33333333-3333-4333-8333-333333333333",
+  "name": "El usuario busca un producto",
+  "historyId": "hist-failed:p1",
+  "status": "failed",
+  "statusDetails": {
+    "message": "TimeoutError: locator.waitFor: Timeout 60000ms exceeded.\nCall log:\n  - waiting for locator('.producto') to be visible\n",
+    "trace": "TimeoutError: locator.waitFor: Timeout 60000ms exceeded.\nCall log:\n  - waiting for locator('.producto') to be visible\n\n    at body (src/pages/base.page.ts:10:5)"
+  },
+  "stage": "finished",
+  "steps": [
+    {
+      "name": "Dado que ingreso al portal",
+      "status": "passed",
+      "stage": "finished",
+      "steps": [],
+      "attachments": [],
+      "parameters": [],
+      "start": 1,
+      "stop": 2
+    },
+    {
+      "name": "Cuando busco un producto",
+      "status": "failed",
+      "stage": "finished",
+      "steps": [],
+      "attachments": [
+        {
+          "name": "screenshot",
+          "source": "22222222-2222-4222-8222-222222222222-attachment.png",
+          "type": "image/png"
+        }
+      ],
+      "parameters": [],
+      "start": 1,
+      "stop": 2,
+      "statusDetails": {
+        "message": "TimeoutError: locator.waitFor: Timeout 60000ms exceeded.\nCall log:\n  - waiting for locator('.producto') to be visible\n",
+        "trace": "TimeoutError: locator.waitFor: Timeout 60000ms exceeded.\nCall log:\n  - waiting for locator('.producto') to be visible\n"
+      }
+    },
+    {
+      "name": "Entonces veo el resultado",
+      "status": "skipped",
+      "stage": "finished",
+      "steps": [],
+      "attachments": [],
+      "parameters": [],
+      "start": 1,
+      "stop": 2
+    }
+  ],
+  "attachments": [
+    {
+      "name": "stderr",
+      "source": "44444444-4444-4444-8444-444444444444-attachment.txt",
+      "type": "text/plain"
+    }
+  ],
+  "parameters": [],
+  "labels": [
+    {
+      "name": "language",
+      "value": "javascript"
+    },
+    {
+      "name": "framework",
+      "value": "playwright"
+    },
+    {
+      "name": "package",
+      "value": "portal.features.productos.feature.spec.js"
+    },
+    {
+      "name": "tag",
+      "value": "ui"
+    },
+    {
+      "name": "tag",
+      "value": "plan-10"
+    },
+    {
+      "name": "tag",
+      "value": "suite-20"
+    },
+    {
+      "name": "tag",
+      "value": "TC-31"
+    },
+    {
+      "name": "host",
+      "value": "host-ejemplo"
+    },
+    {
+      "name": "thread",
+      "value": "worker-0"
+    },
+    {
+      "name": "parentSuite",
+      "value": "portal"
+    },
+    {
+      "name": "suite",
+      "value": "features/productos.feature.spec.js"
+    },
+    {
+      "name": "subSuite",
+      "value": "Funcionalidad de ejemplo"
+    }
+  ],
+  "links": [],
+  "start": 3000,
+  "testCaseId": "hist-failed",
+  "fullName": "features/productos.feature.spec.js › Funcionalidad de ejemplo › El usuario busca un producto",
+  "titlePath": [
+    "portal",
+    "features/productos.feature.spec.js",
+    "Funcionalidad de ejemplo"
+  ],
+  "stop": 9000
+}

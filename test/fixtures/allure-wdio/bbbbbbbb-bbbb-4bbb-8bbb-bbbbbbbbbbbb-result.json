@@ -1,0 +1,66 @@
+{
+  "uuid": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  "name": "Consultar movimientos",
+  "historyId": "wdio-failed",
+  "status": "broken",
+  "statusDetails": {
+    "message": "Error: element not found",
+    "trace": "Error: element not found\n    at x"
+  },
+  "stage": "finished",
+  "steps": [
+    {
+      "name": "When abro movimientos",
+      "status": "broken",
+      "stage": "finished",
+      "steps": [],
+      "attachments": [],
+      "parameters": [],
+      "start": 1,
+      "stop": 2,
+      "statusDetails": {
+        "message": "Error: element not found"
+      }
+    }
+  ],
+  "attachments": [],
+  "parameters": [],
+  "labels": [
+    {
+      "name": "language",
+      "value": "javascript"
+    },
+    {
+      "name": "framework",
+      "value": "wdio"
+    },
+    {
+      "name": "feature",
+      "value": "Saldos"
+    },
+    {
+      "name": "tag",
+      "value": "@plan-10"
+    },
+    {
+      "name": "tag",
+      "value": "@suite-20"
+    },
+    {
+      "name": "tag",
+      "value": "@TC-41"
+    },
+    {
+      "name": "host",
+      "value": "host-ejemplo"
+    },
+    {
+      "name": "thread",
+      "value": "0-0"
+    }
+  ],
+  "links": [],
+  "start": 300,
+  "stop": 400,
+  "fullName": "Saldos: Consultar movimientos"
+}

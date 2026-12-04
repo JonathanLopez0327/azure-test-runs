@@ -1,0 +1,92 @@
+{
+  "uuid": "11111111-1111-4111-8111-111111111111",
+  "name": "El usuario consulta sus productos",
+  "historyId": "hist-passed:p1",
+  "status": "passed",
+  "statusDetails": {},
+  "stage": "finished",
+  "steps": [
+    {
+      "name": "Dado que ingreso al portal",
+      "status": "passed",
+      "stage": "finished",
+      "steps": [],
+      "attachments": [],
+      "parameters": [],
+      "start": 1,
+      "stop": 2
+    },
+    {
+      "name": "Entonces veo mis productos",
+      "status": "passed",
+      "stage": "finished",
+      "steps": [],
+      "attachments": [],
+      "parameters": [],
+      "start": 1,
+      "stop": 2
+    }
+  ],
+  "attachments": [],
+  "parameters": [],
+  "labels": [
+    {
+      "name": "language",
+      "value": "javascript"
+    },
+    {
+      "name": "framework",
+      "value": "playwright"
+    },
+    {
+      "name": "package",
+      "value": "portal.features.productos.feature.spec.js"
+    },
+    {
+      "name": "tag",
+      "value": "ui"
+    },
+    {
+      "name": "tag",
+      "value": "plan-10"
+    },
+    {
+      "name": "tag",
+      "value": "suite-20"
+    },
+    {
+      "name": "tag",
+      "value": "TC-30"
+    },
+    {
+      "name": "host",
+      "value": "host-ejemplo"
+    },
+    {
+      "name": "thread",
+      "value": "worker-0"
+    },
+    {
+      "name": "parentSuite",
+      "value": "portal"
+    },
+    {
+      "name": "suite",
+      "value": "features/productos.feature.spec.js"
+    },
+    {
+      "name": "subSuite",
+      "value": "Funcionalidad de ejemplo"
+    }
+  ],
+  "links": [],
+  "start": 1000,
+  "testCaseId": "hist-passed",
+  "fullName": "features/productos.feature.spec.js › Funcionalidad de ejemplo › El usuario consulta sus productos",
+  "titlePath": [
+    "portal",
+    "features/productos.feature.spec.js",
+    "Funcionalidad de ejemplo"
+  ],
+  "stop": 2000
+}

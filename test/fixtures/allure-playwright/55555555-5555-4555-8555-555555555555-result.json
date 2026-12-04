@@ -1,0 +1,73 @@
+{
+  "uuid": "55555555-5555-4555-8555-555555555555",
+  "name": "El usuario envía una consulta",
+  "historyId": "hist-skipped:p1",
+  "status": "skipped",
+  "statusDetails": {},
+  "stage": "finished",
+  "steps": [],
+  "attachments": [],
+  "parameters": [],
+  "labels": [
+    {
+      "name": "language",
+      "value": "javascript"
+    },
+    {
+      "name": "framework",
+      "value": "playwright"
+    },
+    {
+      "name": "package",
+      "value": "portal.features.contacto.feature.spec.js"
+    },
+    {
+      "name": "tag",
+      "value": "ui"
+    },
+    {
+      "name": "tag",
+      "value": "plan-10"
+    },
+    {
+      "name": "tag",
+      "value": "suite-20"
+    },
+    {
+      "name": "tag",
+      "value": "TC-30"
+    },
+    {
+      "name": "tag",
+      "value": "skip"
+    },
+    {
+      "name": "host",
+      "value": "host-ejemplo"
+    },
+    {
+      "name": "thread",
+      "value": "worker-0"
+    },
+    {
+      "name": "parentSuite",
+      "value": "portal"
+    },
+    {
+      "name": "suite",
+      "value": "features/contacto.feature.spec.js"
+    },
+    {
+      "name": "subSuite",
+      "value": "Funcionalidad de ejemplo"
+    }
+  ],
+  "links": [],
+  "start": 500,
+  "testCaseId": "hist-skipped",
+  "fullName": "features/contacto.feature.spec.js › Funcionalidad de ejemplo › El usuario envía una consulta",
+  "titlePath": [
+    "portal"
+  ],
+  "stop": 500
+}
