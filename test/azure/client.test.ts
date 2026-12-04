@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AzureError, createClient } from '../../src/azure/client.js';
+import { AzureError, createClient, isAuthFailure } from '../../src/azure/client.js';
 
 const base = { organization: 'o', project: 'p', pat: 'secreto' };
 
@@ -112,5 +112,19 @@ describe('createClient', () => {
       .mockResolvedValueOnce(json(429, 'lento'))
       .mockResolvedValueOnce(json(200, { v: 1 }));
     await expect(createClient({ ...base, fetchImpl: f429, sleep }).request('POST', 'x', { body: {} })).resolves.toEqual({ v: 1 });
+  });
+});
+
+describe('isAuthFailure', () => {
+  it('es true para 401, 403 y 203', () => {
+    for (const status of [401, 403, 203]) expect(isAuthFailure(new AzureError(status, 'x'))).toBe(true);
+  });
+  it('es true para el error de "no devolvió JSON" aunque el status sea 200', () => {
+    expect(isAuthFailure(new AzureError(200, '', 'Azure DevOps no devolvió JSON (status 200): x'))).toBe(true);
+  });
+  it('es false para 500 y errores ajenos', () => {
+    expect(isAuthFailure(new AzureError(500, 'x'))).toBe(false);
+    expect(isAuthFailure(new Error('x'))).toBe(false);
+    expect(isAuthFailure('x')).toBe(false);
   });
 });

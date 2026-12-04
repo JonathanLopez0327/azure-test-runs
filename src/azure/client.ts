@@ -13,6 +13,14 @@ export class AzureError extends Error {
   }
 }
 
+const NOT_JSON_PREFIX = 'Azure DevOps no devolvió JSON';
+
+/** Credenciales rechazadas o sin permisos: 401, 403, 203 o respuesta que no es JSON. */
+export function isAuthFailure(error: unknown): boolean {
+  if (!(error instanceof AzureError)) return false;
+  return [401, 403, 203].includes(error.status) || error.message.startsWith(NOT_JSON_PREFIX);
+}
+
 export interface RequestOptions {
   query?: Record<string, string | number | boolean>;
   body?: unknown;
@@ -70,7 +78,7 @@ export function createClient(cfg: ClientConfig): AzureClient {
           new AzureError(
             response.status,
             '',
-            `Azure DevOps no devolvió JSON (status ${response.status}): el PAT puede ser inválido o no tener permisos.`,
+            `${NOT_JSON_PREFIX} (status ${response.status}): el PAT puede ser inválido o no tener permisos.`,
           );
         if (response.status === 203) throw notJson();
         if (!text) return { body: undefined as T, headers: response.headers };

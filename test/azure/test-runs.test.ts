@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { AzureClient, RequestOptions } from '../../src/azure/client.js';
 import {
   addResultScreenshot,
+  addResults,
   completeRun,
   createRun,
   findRunByFingerprint,
@@ -110,6 +111,59 @@ describe('createRun', () => {
     const { client, calls } = fakeClient([{ id: 1 }]);
     await createRun(client, { name: 'n', planId: 1, pointIds: [], comment: 'c' });
     expect(calls[0].opts?.body).not.toHaveProperty('build');
+  });
+});
+
+describe('createRun sin points', () => {
+  it('no envía pointIds cuando la lista está vacía', async () => {
+    const { client, calls } = fakeClient([{ id: 1 }]);
+    await createRun(client, { name: 'n', planId: 1, pointIds: [], comment: 'c' });
+    expect(calls[0].opts?.body).not.toHaveProperty('pointIds');
+  });
+});
+
+describe('addResults', () => {
+  it('envía el cuerpo y devuelve los ids en orden', async () => {
+    const { client, calls } = fakeClient([{ value: [{ id: 11 }, { id: 12 }] }]);
+    const ids = await addResults(client, 7, [
+      {
+        testPointId: 4,
+        testCaseId: 100,
+        testCaseTitle: 'T',
+        outcome: 'Failed',
+        startedDate: 's',
+        completedDate: 'e',
+        durationInMs: 5,
+        errorMessage: 'm',
+      },
+      { testPointId: 5, testCaseId: 101, testCaseTitle: 'U', outcome: 'Passed', startedDate: 's', completedDate: 'e', durationInMs: 1 },
+    ]);
+    expect(ids).toEqual([11, 12]);
+    expect(calls[0].method).toBe('POST');
+    expect(calls[0].path).toBe('test/Runs/7/results');
+    expect(calls[0].opts?.body).toEqual([
+      {
+        testPoint: { id: '4' },
+        testCase: { id: '100' },
+        testCaseTitle: 'T',
+        state: 'Completed',
+        outcome: 'Failed',
+        startedDate: 's',
+        completedDate: 'e',
+        durationInMs: 5,
+        errorMessage: 'm',
+      },
+      {
+        testPoint: { id: '5' },
+        testCase: { id: '101' },
+        testCaseTitle: 'U',
+        state: 'Completed',
+        outcome: 'Passed',
+        startedDate: 's',
+        completedDate: 'e',
+        durationInMs: 1,
+      },
+    ]);
   });
 });
 

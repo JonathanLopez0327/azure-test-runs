@@ -1,5 +1,6 @@
-import { closeSync, existsSync, openSync, readSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join, resolve, sep } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { safeScreenshot } from '../core/screenshot.js';
 import { normalizeTag, type Outcome } from '../links.js';
 
 export interface NormalizedResult {
@@ -70,31 +71,6 @@ function findPng(node: RawStep): string | undefined {
   return undefined;
 }
 
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
-
-/** Acepta la captura solo si queda dentro del directorio de resultados, es PNG y pesa ≤ 5 MB. */
-function safeScreenshot(dir: string, source: string): string | undefined {
-  if (isAbsolute(source) || source.split(/[\\/]/).includes('..')) return undefined;
-  try {
-    const root = realpathSync(dir) + sep;
-    const file = realpathSync(resolve(dir, source));
-    if (!file.startsWith(root)) return undefined;
-    const st = statSync(file);
-    if (!st.isFile() || st.size > MAX_SCREENSHOT_BYTES) return undefined;
-    const head = Buffer.alloc(PNG_MAGIC.length);
-    const fd = openSync(file, 'r');
-    try {
-      readSync(fd, head, 0, head.length, 0);
-    } finally {
-      closeSync(fd);
-    }
-    return head.equals(PNG_MAGIC) ? file : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function normalize(raw: RawResult, dir: string): NormalizedResult | null {
   if (!raw.uuid) return null;
   const png = findPng(raw);
@@ -110,7 +86,7 @@ function normalize(raw: RawResult, dir: string): NormalizedResult | null {
   };
   if (raw.statusDetails?.message) result.errorMessage = raw.statusDetails.message;
   if (raw.statusDetails?.trace) result.stackTrace = raw.statusDetails.trace;
-  const shot = png ? safeScreenshot(dir, png) : undefined;
+  const shot = png && !isAbsolute(png) ? safeScreenshot(dir, png) : undefined;
   if (shot) result.screenshot = shot;
   return result;
 }

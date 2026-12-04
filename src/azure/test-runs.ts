@@ -19,6 +19,19 @@ export interface ResultUpdate {
   comment?: string;
 }
 
+export interface NewResult {
+  testPointId: number;
+  testCaseId: number;
+  testCaseTitle: string;
+  outcome: Outcome;
+  startedDate: string;
+  completedDate: string;
+  durationInMs: number;
+  errorMessage?: string;
+  stackTrace?: string;
+  comment?: string;
+}
+
 interface TestPointDto {
   id: number;
   configuration?: { id?: number; name?: string };
@@ -62,11 +75,11 @@ export async function createRun(
   const body: Record<string, unknown> = {
     name: input.name,
     plan: { id: input.planId },
-    pointIds: input.pointIds,
     comment: input.comment,
     automated: true,
     state: 'InProgress',
   };
+  if (input.pointIds.length > 0) body.pointIds = input.pointIds;
   if (input.buildId !== undefined) body.build = { id: input.buildId };
   const res = await client.request<{ id: number }>('POST', 'test/runs', { body });
   return { id: res.id, webUrl: `${client.baseUrl}/_testManagement/runs?_a=runCharts&runId=${res.id}` };
@@ -90,6 +103,22 @@ export async function updateResults(client: AzureClient, runId: number, updates:
     const body = updates.slice(i, i + BATCH_SIZE).map((u) => ({ ...u, state: 'Completed' }));
     await client.request('PATCH', `test/Runs/${runId}/results`, { body });
   }
+}
+
+/** Agrega resultados a un run (sin points previos); devuelve los ids creados en el mismo orden. */
+export async function addResults(client: AzureClient, runId: number, results: NewResult[]): Promise<number[]> {
+  const ids: number[] = [];
+  for (let i = 0; i < results.length; i += BATCH_SIZE) {
+    const body = results.slice(i, i + BATCH_SIZE).map(({ testPointId, testCaseId, ...rest }) => ({
+      testPoint: { id: String(testPointId) },
+      testCase: { id: String(testCaseId) },
+      state: 'Completed',
+      ...rest,
+    }));
+    const res = await client.request<{ value: { id: number }[] }>('POST', `test/Runs/${runId}/results`, { body });
+    ids.push(...res.value.map((r) => r.id));
+  }
+  return ids;
 }
 
 export async function addResultScreenshot(
