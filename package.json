@@ -22,5 +22,9 @@
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@cucumber/gherkin": "^43.1.0",
+    "@cucumber/messages": "^35.0.0"
   }
 }
