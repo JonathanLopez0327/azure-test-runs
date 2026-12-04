@@ -165,5 +165,6 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
 // Solo ejecuta al correr como binario (también vía el symlink de node_modules/.bin), no al importarlo.
 const entry = process.argv[1] ? realpathSync(process.argv[1]) : '';
 if (entry && entry === realpathSync(fileURLToPath(import.meta.url))) {
-  process.exit(await main(process.argv.slice(2)));
+  // Sin await de nivel superior: el paquete se puede cargar con require() desde suites CommonJS.
+  void main(process.argv.slice(2)).then((code) => process.exit(code));
 }
