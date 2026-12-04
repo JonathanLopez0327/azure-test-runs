@@ -1,9 +1,9 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type { FullConfig, FullResult, Reporter, Suite, TestCase, TestResult, TestStep } from '@playwright/test/reporter';
 import { safeScreenshot } from '../core/screenshot.js';
-import type { LiveSession, LiveSummary, LiveTestEvent } from '../live/session.js';
+import { readPackageName } from '../live/package-name.js';
+import type { LiveSession, LiveTestEvent } from '../live/session.js';
 import { createLiveSetup } from '../live/setup.js';
+import { printSummary } from '../live/summary.js';
 
 export interface AzureTestRunsReporterOptions {
   configuration?: string;
@@ -14,15 +14,6 @@ export interface AzureTestRunsReporterOptions {
   _cwd?: string;
 }
 
-function readPackageName(cwd: string): string {
-  try {
-    const pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')) as { name?: unknown };
-    return typeof pkg.name === 'string' && pkg.name ? pkg.name : 'suite';
-  } catch {
-    return 'suite';
-  }
-}
-
 /** Títulos de los `test.step` que fallaron, recorriendo el árbol completo. */
 function failedSteps(steps: readonly TestStep[] | undefined, out: string[] = []): string[] {
   for (const step of steps ?? []) {
@@ -30,21 +21,6 @@ function failedSteps(steps: readonly TestStep[] | undefined, out: string[] = [])
     failedSteps(step.steps, out);
   }
   return out;
-}
-
-function printSummary(summary: LiveSummary): void {
-  for (const run of summary.runs) {
-    console.log(`azure-testruns: Plan ${run.planId}: ${run.uploaded} resultado(s) subido(s) al run ${run.runId} (${run.url}).`);
-  }
-  if (summary.pendingCount > 0) {
-    const where = summary.pendingFile ? ` en ${summary.pendingFile}` : '';
-    console.log(`azure-testruns: ${summary.pendingCount} resultado(s) quedaron pendientes${where}.`);
-    console.log('azure-testruns: súbelos después con npx azure-testruns publish-pending.');
-  }
-  if (summary.unlinked.length > 0) {
-    console.log(`azure-testruns: ${summary.unlinked.length} prueba(s) sin vínculo (@plan-N @suite-N @TC-N): ${summary.unlinked.join('; ')}`);
-  }
-  for (const err of summary.linkErrors) console.log(`azure-testruns: error de vínculo: ${err}`);
 }
 
 /** Reporter de Playwright: publica cada resultado en Azure DevOps Test Plans mientras corre la suite. */
