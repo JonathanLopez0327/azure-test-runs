@@ -60,4 +60,29 @@ describe('createClient', () => {
     expect(init.headers['Content-Type']).toBe('application/json-patch+json');
     expect(init.body).toBe('[{"op":"add"}]');
   });
+
+  it('un 203 con HTML se trata como PAT inválido', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(json(203, '<html>secreto sign in</html>'));
+    const client = createClient({ ...base, fetchImpl });
+    const error = await client.request('GET', 'x').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AzureError);
+    expect((error as AzureError).status).toBe(203);
+    expect((error as AzureError).message).toBe(
+      'Azure DevOps no devolvió JSON (status 203): el PAT puede ser inválido o no tener permisos.',
+    );
+    expect(String(error)).not.toContain('secreto');
+    expect(String(error)).not.toContain('html');
+  });
+
+  it('un 200 con cuerpo que no es JSON lanza AzureError', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(json(200, '<html>'));
+    const client = createClient({ ...base, fetchImpl });
+    await expect(client.request('GET', 'x')).rejects.toBeInstanceOf(AzureError);
+  });
+
+  it('un 204 vacío resuelve a undefined', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    const client = createClient({ ...base, fetchImpl });
+    await expect(client.request('DELETE', 'x')).resolves.toBeUndefined();
+  });
 });
