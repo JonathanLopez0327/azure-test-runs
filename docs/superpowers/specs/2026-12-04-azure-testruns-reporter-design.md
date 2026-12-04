@@ -113,8 +113,11 @@ reporter: [
 ### WebdriverIO (`app_infocorp`)
 
 ```ts
-services: [['azure-testruns/wdio-service', {}]],
-reporters: [['azure-testruns/wdio-reporter', {}]],
+import AzureTestRunsService from 'azure-testruns/wdio-service';
+import AzureTestRunsReporter from 'azure-testruns/wdio-reporter';
+
+services: [[AzureTestRunsService, {}]],
+reporters: [[AzureTestRunsReporter, {}]],
 ```
 
 - WebdriverIO corre un reporter por worker, así que hace falta coordinar:

@@ -2,7 +2,9 @@
 
 CLI que conecta una suite de pruebas automatizadas con Azure DevOps Test Plans:
 
-- `publish` convierte los resultados de Allure en test runs de Azure DevOps (un run por plan), con el resultado de cada caso, el error y la captura del fallo.
+- Los **reporters en vivo** (Playwright y WebdriverIO) publican cada resultado en Azure DevOps mientras corre la suite, en un test run por plan, con el error y la captura del fallo.
+- `publish` hace lo mismo a partir de los resultados de Allure de una corrida ya terminada (alternativa).
+- `publish-pending` sube los resultados que el reporter no pudo subir.
 - `sync-cases` crea los Test Cases de Azure a partir de los `.feature` (Gherkin) y escribe el tag `@TC-<id>` en cada escenario.
 
 Funciona con suites Playwright y WebdriverIO. Requiere Node 20 o superior.
@@ -49,6 +51,81 @@ Permisos (scopes) necesarios del PAT:
 - Test Management: Read & write
 - Work Items: Read & write
 
+## Reporter en vivo
+
+Es la forma principal de usar el paquete: cada prueba que termina se sube a su Test Plan sin esperar al final de la corrida.
+
+**Solo escribe con `AZURE_TESTRUNS=on`.** Sin esa variable el reporter no hace nada (ni red ni archivos), así que las ejecuciones locales de depuración no ensucian Azure. Actívela solo en las corridas oficiales (por ejemplo, el pipeline sobre `develop`). Requiere `AZURE_DEVOPS_PAT` y `azure-testruns.config.json` (ver Configuración).
+
+```bash
+AZURE_TESTRUNS=on AZURE_DEVOPS_PAT=... npx playwright test
+```
+
+### Playwright
+
+Requiere `@playwright/test` 1.42 o superior. Ejecute siempre desde la raíz de la suite: el reporter usa `process.cwd()` para buscar la configuración, el `package.json` y la carpeta de pendientes.
+
+```ts
+// playwright.config.ts
+reporter: [
+  ['list'],
+  ['allure-playwright', { /* ... */ }],
+  ['azure-testruns/playwright', { configuration: undefined, finishTimeoutMs: undefined }],
+],
+```
+
+| Opción            | Descripción                                                                     |
+| ----------------- | ------------------------------------------------------------------------------- |
+| `configuration`   | Configuración del plan, p. ej. `Android` o `iOS`                                |
+| `finishTimeoutMs` | Tope para vaciar la cola al terminar la corrida (por defecto 60 s)              |
+
+Solo se sube el **último intento** de cada prueba: un reintento que pasa cuenta como `Passed`.
+
+### WebdriverIO
+
+WebdriverIO 9 no resuelve el nombre `'azure-testruns/wdio-service'` como texto: hay que importar las clases en el `wdio.conf`. Requiere `@wdio/reporter` ^9.31.2.
+
+```ts
+// wdio.conf.ts
+import AzureTestRunsService from 'azure-testruns/wdio-service';
+import AzureTestRunsReporter from 'azure-testruns/wdio-reporter';
+
+export const config = {
+  // ...
+  reporterSyncTimeout: 70000,
+  services: [[AzureTestRunsService, {}]],
+  reporters: [
+    'spec',
+    [AzureTestRunsReporter, { configurations: { android: 'Android', ios: 'iOS' }, finishTimeoutMs: undefined }],
+  ],
+};
+```
+
+- **Android / iOS automático.** Se detecta con el `platformName` de las capabilities de cada worker. El mapa por defecto es `{ android: 'Android', ios: 'iOS' }`; `configurations` permite cambiarlo.
+- **`reporterSyncTimeout: 70000` (recomendado).** WebdriverIO solo espera al reporter ese tiempo al cerrar cada worker (5000 ms por defecto). Con el valor por defecto el reporter espera a Azure unos 3,5 s y avisa con una sugerencia; lo que no alcanzó a subir va a pendientes, no se pierde.
+- El servicio coordina los runs entre workers; cada worker puede escribir su propio archivo de pendientes.
+- No se admite Cucumber con `scenarioLevelReporter: true`.
+- Los reintentos a nivel de spec (`specFileRetries`) no se consolidan: un reintento que pasa sigue contando como `Failed`.
+
+### Si Azure falla
+
+- **Error transitorio** (red, 5xx, 429): se reintenta y, si no sube, el resultado queda en cola.
+- **PAT inválido, vencido o sin permisos** (401, 403 o respuesta 203): el reporter deja de llamar a Azure en esa corrida, imprime un solo aviso y guarda todo en `azure-testruns-pending/`.
+
+Agregue la carpeta al `.gitignore` de la suite:
+
+```gitignore
+azure-testruns-pending/
+```
+
+Cuando el problema esté resuelto, suba lo pendiente:
+
+```bash
+npx azure-testruns publish-pending [--dir <carpeta>]
+```
+
+Un archivo de pendientes se borra solo cuando todo lo que contiene subió. Los resultados cuyo Test Case no tiene punto en la suite del plan pasan a `unlinkable` y no bloquean el borrado. Termina con código 1 si queda algo sin subir o si había archivos inválidos.
+
 ## Tags de Gherkin
 
 | Tag           | Dónde va            | Significado                                  |
@@ -77,7 +154,9 @@ El segundo escenario aún no tiene `@TC-<id>`: `sync-cases` lo creará.
 
 ## Comandos
 
-### `publish`
+### `publish` (alternativa sobre Allure)
+
+Publica una corrida ya terminada a partir de `allure-results`. Úselo para corridas pasadas o si no puede usar el reporter en vivo.
 
 ```bash
 azure-testruns publish <dir...> [--configuration <nombre>] [--name <texto>] [--force] [--dry-run]
@@ -158,6 +237,8 @@ Si el pipeline define `BUILD_BUILDID`, el run se asocia a ese build; si define `
 
 - Si dos escenarios de una misma suite tienen el mismo título, comparten un solo Test Case.
 - Los escenarios marcados `@skip` también se crean como Test Case.
+- Con WebdriverIO, un mismo caso ejecutado en dos workers puede quedar con dos resultados en el run.
+- Los casos que agotaron los reintentos de subida quedan en pendientes hasta que se ejecute `publish-pending`.
 
 ## Desarrollo
 
