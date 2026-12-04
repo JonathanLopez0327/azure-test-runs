@@ -1,0 +1,26 @@
+{
+  "name": "azure-testruns",
+  "version": "0.1.0",
+  "description": "CLI que publica resultados de Allure como test runs de Azure DevOps Test Plans y crea casos de prueba desde Gherkin.",
+  "type": "module",
+  "bin": {
+    "azure-testruns": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "prepare": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
