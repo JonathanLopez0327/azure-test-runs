@@ -60,17 +60,19 @@ export function createClient(cfg: ClientConfig): AzureClient {
       const response = await fetchImpl(url, { method, headers, body });
       if (response.ok) {
         const text = await response.text();
-        if (!text) return undefined as T;
-        try {
-          if (response.status === 203) throw new Error('no autoritativo');
-          return JSON.parse(text) as T;
-        } catch {
+        const notJson = (): AzureError =>
           // Azure DevOps responde 203 + HTML de inicio de sesión ante un PAT inválido; no se cita el cuerpo.
-          throw new AzureError(
+          new AzureError(
             response.status,
             '',
             `Azure DevOps no devolvió JSON (status ${response.status}): el PAT puede ser inválido o no tener permisos.`,
           );
+        if (response.status === 203) throw notJson();
+        if (!text) return undefined as T;
+        try {
+          return JSON.parse(text) as T;
+        } catch {
+          throw notJson();
         }
       }
       const retryable = response.status === 429 || response.status >= 500;

@@ -85,4 +85,12 @@ describe('createClient', () => {
     const client = createClient({ ...base, fetchImpl });
     await expect(client.request('DELETE', 'x')).resolves.toBeUndefined();
   });
+
+  it('un 203 con cuerpo vacío también lanza AzureError', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response(null, { status: 203 }));
+    const client = createClient({ ...base, fetchImpl });
+    const error = await client.request('GET', 'x').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AzureError);
+    expect((error as AzureError).status).toBe(203);
+  });
 });
