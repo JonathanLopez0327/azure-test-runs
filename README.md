@@ -70,7 +70,10 @@ Requiere `@playwright/test` 1.42 o superior. Ejecute siempre desde la raíz de l
 reporter: [
   ['list'],
   ['allure-playwright', { /* ... */ }],
-  ['azure-testruns/playwright', { configuration: undefined, finishTimeoutMs: undefined }],
+  ['azure-testruns/playwright', {
+    // configuration: 'Android',   // opcional
+    // finishTimeoutMs: 60000,     // opcional
+  }],
 ],
 ```
 
@@ -124,7 +127,7 @@ Cuando el problema esté resuelto, suba lo pendiente:
 npx azure-testruns publish-pending [--dir <carpeta>]
 ```
 
-Un archivo de pendientes se borra solo cuando todo lo que contiene subió. Los resultados cuyo Test Case no tiene punto en la suite del plan pasan a `unlinkable` y no bloquean el borrado. Termina con código 1 si queda algo sin subir o si había archivos inválidos.
+Un archivo de pendientes se borra solo cuando todo lo que contiene subió. Los resultados cuyo Test Case no tiene punto en la suite del plan pasan a `unlinkable`: se conservan en el archivo (que no se borra) y no cuentan para el código de salida 1; corrija el vínculo en Azure. Si Azure responde 401 o 403, `publish-pending` detiene toda la publicación y deja intactos los archivos restantes.
 
 ## Tags de Gherkin
 
@@ -231,6 +234,7 @@ Si el pipeline define `BUILD_BUILDID`, el run se asocia a ese build; si define `
 ## Códigos de salida
 
 - `0`: terminó bien. Un `publish` con casos sin vincular o con errores de vínculo también devuelve `0`, pero los imprime.
+- `publish-pending`: `1` si quedan resultados sin subir, runs sin cerrar, se ignoraron archivos inválidos o falta el PAT; `0` en otro caso (también si no había nada pendiente).
 - `1`: error (falta el PAT, configuración inválida, Azure rechazó la petición, comando desconocido).
 
 ## Limitaciones conocidas
