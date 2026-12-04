@@ -72,8 +72,8 @@ export async function publish(opts: PublishOptions): Promise<PublishSummary> {
     const planResults = planCases.flatMap((c) => c.uuids.map((u) => byUuid.get(u)!));
     const fp = fingerprint(planResults, configuration);
 
-    const existing = await findRunByFingerprint(client, planId, fp);
-    if (existing !== null && !opts.force) {
+    const existing = opts.force ? null : await findRunByFingerprint(client, planId, fp);
+    if (existing !== null) {
       log(`Plan ${planId}: ya publicado en el run ${existing}, se omite (use --force para repetir).`);
       summary.runs.push({ planId, runId: existing, published: 0, skippedReason: 'already-published' });
       continue;

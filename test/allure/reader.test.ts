@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -40,5 +40,38 @@ describe('readAllureResults', () => {
     const results = readAllureResults([dir]);
     expect(results).toHaveLength(1);
     expect(results[0]!.uuid).toBe('b');
+  });
+});
+
+describe('captura de pantalla segura', () => {
+  const png = join(pw, '22222222-2222-4222-8222-222222222222-attachment.png');
+  function read(source: string, prepare?: (dir: string) => void): string | undefined {
+    const dir = mkdtempSync(join(tmpdir(), 'shot-'));
+    prepare?.(dir);
+    writeFileSync(
+      join(dir, 'x-result.json'),
+      JSON.stringify({ uuid: 'x', name: 'x', status: 'failed', attachments: [{ source, type: 'image/png' }] }),
+    );
+    return readAllureResults([dir])[0]!.screenshot;
+  }
+  it('rechaza un source con ..', () => {
+    expect(read('../secreto.png', (d) => copyFileSync(png, join(d, '..', 'secreto.png')))).toBeUndefined();
+  });
+  it('rechaza un source absoluto', () => {
+    expect(read(png)).toBeUndefined();
+  });
+  it('rechaza un archivo .png que no es PNG', () => {
+    expect(read('falso.png', (d) => writeFileSync(join(d, 'falso.png'), 'no soy png'))).toBeUndefined();
+  });
+  it('rechaza un enlace simbólico que sale del directorio', () => {
+    expect(
+      read('link.png', (d) => {
+        mkdirSync(join(d, 'sub'));
+        symlinkSync(png, join(d, 'link.png'));
+      }),
+    ).toBeUndefined();
+  });
+  it('acepta un PNG válido dentro del directorio', () => {
+    expect(read('ok.png', (d) => copyFileSync(png, join(d, 'ok.png')))).toMatch(/ok\.png$/);
   });
 });

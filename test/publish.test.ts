@@ -1,11 +1,11 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { AzureError, type AzureClient } from '../src/azure/client.js';
 import { publish, type PublishOptions } from '../src/publish.js';
 
-function writeResult(dir: string, uuid: string, tags: string[], status = 'passed'): void {
+function writeResult(dir: string, uuid: string, tags: string[], status = 'passed', shot?: string): void {
   const body = {
     uuid,
     name: `Escenario ${uuid}`,
@@ -14,6 +14,7 @@ function writeResult(dir: string, uuid: string, tags: string[], status = 'passed
     labels: tags.map((value) => ({ name: 'tag', value })),
     start: 1000,
     stop: 2000,
+    ...(shot ? { attachments: [{ source: shot, type: 'image/png' }] } : {}),
   };
   writeFileSync(join(dir, `${uuid}-result.json`), JSON.stringify(body));
 }
@@ -25,7 +26,7 @@ interface Call {
   query?: Record<string, unknown>;
 }
 
-function fakeClient(opts: { missingCases?: number[]; failUpdate?: boolean } = {}) {
+function fakeClient(opts: { missingCases?: number[]; failUpdate?: boolean; failAttachment?: boolean } = {}) {
   const calls: Call[] = [];
   const runs: { id: number; state: string; comment: string }[] = [];
   const runPoints = new Map<number, number[]>();
@@ -60,6 +61,7 @@ function fakeClient(opts: { missingCases?: number[]; failUpdate?: boolean } = {}
         return { value: runPoints.get(id)!.map((p, i) => ({ id: 500 + i, testPoint: { id: String(p) } })) } as T;
       }
       if (method === 'PATCH' && /results$/.test(path) && opts.failUpdate) throw new AzureError(500, 'boom');
+      if (method === 'POST' && /attachments$/.test(path) && opts.failAttachment) throw new AzureError(500, 'adjunto');
       return {} as T;
     },
   };
@@ -157,5 +159,45 @@ describe('publish', () => {
     expect(calls.filter((c) => c.method === 'POST' || c.method === 'PATCH')).toHaveLength(0);
     expect(s.runs).toHaveLength(2);
     expect(logs.some((l) => l.includes('[dry-run]'))).toBe(true);
+  });
+
+  describe('capturas y variables de CI', () => {
+    const png = new URL('./fixtures/allure-playwright/22222222-2222-4222-8222-222222222222-attachment.png', import.meta.url).pathname;
+    const attachments = (calls: Call[]) => calls.filter((c) => c.method === 'POST' && /attachments$/.test(c.path));
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), 'publish-shot-'));
+      copyFileSync(png, join(dir, 'f.png'));
+      copyFileSync(png, join(dir, 'p.png'));
+      writeResult(dir, 'f', ['plan-1', 'suite-2', 'TC-3'], 'failed', 'f.png');
+      writeResult(dir, 'p', ['plan-1', 'suite-2', 'TC-4'], 'passed', 'p.png');
+    });
+
+    it('sube una sola captura: la del caso fallido', async () => {
+      const { client, calls } = fakeClient();
+      await publish(options(client));
+      const posts = attachments(calls);
+      expect(posts).toHaveLength(1);
+      expect(posts[0]!.path).toMatch(/^test\/Runs\/\d+\/Results\/500\/attachments$/);
+    });
+
+    it('si falla la subida, marca Aborted y rechaza con el error original', async () => {
+      const { client, calls } = fakeClient({ failAttachment: true });
+      await expect(publish(options(client))).rejects.toThrow(/adjunto/);
+      expect(completes(calls).map((c) => (c.body as { state: string }).state)).toEqual(['Aborted']);
+    });
+
+    it('incluye CI_PIPELINE_URL tras la huella y el buildId', async () => {
+      const { client, calls } = fakeClient();
+      await publish(options(client, { env: { CI_PIPELINE_URL: 'https://ci/pipe/1', BUILD_BUILDID: '77' } }));
+      const body = creates(calls)[0]!.body as { comment: string; build: { id: number } };
+      expect(body.comment).toMatch(/^\[azure-testruns:[0-9a-f]{16}\] https:\/\/ci\/pipe\/1$/);
+      expect(body.build).toEqual({ id: 77 });
+    });
+
+    it('con force no consulta la huella', async () => {
+      const { client, calls } = fakeClient();
+      await publish(options(client, { force: true }));
+      expect(calls.some((c) => c.method === 'GET' && c.path === 'test/runs')).toBe(false);
+    });
   });
 });
