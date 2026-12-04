@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { main } from '../src/cli.js';
+import { writePending } from '../src/live/pending.js';
 
 const allure = fileURLToPath(new URL('./fixtures/allure-playwright', import.meta.url));
 const features = fileURLToPath(new URL('./fixtures/features', import.meta.url));
@@ -97,5 +98,83 @@ describe('cli', () => {
     expect(code).toBe(1);
     expect(text()).toContain('401');
     expect(text()).not.toContain(PAT);
+  });
+
+  describe('publish-pending', () => {
+    const pendingFile = () => ({
+      version: 1 as const,
+      createdAt: '2026-12-04T10:20:30.000Z',
+      packageName: 'mi-suite',
+      runComment: '[azure-testruns:live-x]',
+      runs: [{ planId: 1, runId: 100, name: 'run' }],
+      results: [
+        {
+          planId: 1,
+          suiteId: 11,
+          testCaseId: 101,
+          testCaseTitle: 'Caso',
+          outcome: 'Passed' as const,
+          startedDate: '2026-12-04T10:00:00.000Z',
+          completedDate: '2026-12-04T10:00:02.000Z',
+          durationInMs: 2000,
+        },
+      ],
+    });
+
+    it('sin carpeta de pendientes devuelve 0 con el mensaje y sin llamar a fetch', async () => {
+      const fetchImpl = vi.fn();
+      const code = await main(['publish-pending'], {
+        env: { AZURE_DEVOPS_PAT: PAT },
+        cwd,
+        log,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      });
+      expect(code).toBe(0);
+      expect(text()).toBe('No hay resultados pendientes.');
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('con pendientes y sin PAT devuelve 1 sin llamar a fetch', async () => {
+      writePending(join(cwd, 'azure-testruns-pending'), pendingFile());
+      const fetchImpl = vi.fn();
+      const code = await main(['publish-pending'], { env: {}, cwd, log, fetchImpl: fetchImpl as unknown as typeof fetch });
+      expect(code).toBe(1);
+      expect(text()).toContain('AZURE_DEVOPS_PAT');
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('sube los pendientes, borra el archivo y devuelve 0; --dir cambia la carpeta', async () => {
+      const dir = join(cwd, 'otra');
+      const path = writePending(dir, pendingFile());
+      const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) =>
+        String(url).includes('/TestPoint')
+          ? new Response(JSON.stringify({ value: [{ id: 1010 }] }), { status: 200 })
+          : init?.method === 'POST'
+            ? new Response(JSON.stringify({ value: [{ id: 5 }] }), { status: 200 })
+            : new Response('{}', { status: 200 }),
+      );
+      const code = await main(['publish-pending', '--dir', dir], {
+        env: { AZURE_DEVOPS_PAT: PAT },
+        cwd,
+        log,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      });
+      expect(code).toBe(0);
+      expect(existsSync(path)).toBe(false);
+      expect(text()).not.toContain(PAT);
+    });
+
+    it('si quedó algo sin subir devuelve 1', async () => {
+      writePending(join(cwd, 'azure-testruns-pending'), pendingFile());
+      const fetchImpl = vi.fn(async () => new Response('caído', { status: 503 }));
+      const code = await main(['publish-pending'], {
+        env: { AZURE_DEVOPS_PAT: PAT },
+        cwd,
+        log,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      });
+      expect(code).toBe(1);
+      expect(text()).not.toContain(PAT);
+    });
   });
 });

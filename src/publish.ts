@@ -1,6 +1,7 @@
 import { combineByCase, fingerprint, type CaseResult } from './allure/combine.js';
 import { readAllureResults, type NormalizedResult } from './allure/reader.js';
 import { limitResultText } from './core/result-fields.js';
+import { localStamp } from './core/time.js';
 import type { AzureClient } from './azure/client.js';
 import {
   addResultScreenshot,
@@ -30,12 +31,6 @@ export interface PublishSummary {
   runs: { planId: number; runId?: number; url?: string; published: number; skippedReason?: 'already-published' }[];
   unlinked: string[];
   linkErrors: string[];
-}
-
-const pad = (n: number): string => String(n).padStart(2, '0');
-
-export function localStamp(d: Date): string {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function toUpdate(c: CaseResult, resultId: number): ResultUpdate & { id: number } {

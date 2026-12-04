@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { createClient, type AzureClient } from '../azure/client.js';
 import { loadConfig, readPat } from '../config.js';
-import { localStamp } from '../publish.js';
+import { localStamp } from '../core/time.js';
 import { MemoryRegistry, type RunRegistry } from './registry.js';
 import { LiveSession } from './session.js';
 
@@ -55,6 +55,7 @@ export function createLiveSetup(opts: LiveSetupOptions): LiveSession | null {
       registry: opts.registry ?? new MemoryRegistry(),
       runName: (planId) => `${opts.packageName} · Plan ${planId} · ${stamp}`,
       runComment,
+      packageName: opts.packageName,
       pendingDir: join(opts.cwd, PENDING_DIR),
       closeRuns: opts.closeRuns ?? true,
       log: opts.log,

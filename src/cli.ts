@@ -6,6 +6,9 @@ import { parseArgs } from 'node:util';
 import { loadConfig, readPat } from './config.js';
 import { createClient } from './azure/client.js';
 import { publish } from './publish.js';
+import { readPendingFiles } from './live/pending.js';
+import { PENDING_DIR } from './live/setup.js';
+import { publishPending } from './publish-pending.js';
 import { syncCases } from './sync-cases.js';
 
 export interface CliDeps {
@@ -26,6 +29,9 @@ Comandos:
 
   sync-cases <dir>      Crea casos de prueba en Azure desde los .feature y escribe @TC-<id>.
       --apply                   Crea los casos y modifica los .feature (sin esto es vista previa).
+
+  publish-pending       Sube los resultados que el reporter en vivo no pudo subir.
+      --dir <carpeta>           Carpeta de pendientes (por defecto: azure-testruns-pending).
 
 Opciones generales:
   -h, --help            Muestra esta ayuda.
@@ -54,7 +60,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
 
   const [command, ...rest] = argv;
   if (command === '--help' || command === '-h') return showHelp(0);
-  if (command !== 'publish' && command !== 'sync-cases') return showHelp(1);
+  if (command !== 'publish' && command !== 'sync-cases' && command !== 'publish-pending') return showHelp(1);
 
   try {
     const { values, positionals } = parseArgs({
@@ -66,10 +72,28 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         force: { type: 'boolean', default: false },
         'dry-run': { type: 'boolean', default: false },
         apply: { type: 'boolean', default: false },
+        dir: { type: 'string' },
         help: { type: 'boolean', short: 'h', default: false },
       },
     });
     if (values.help) return showHelp(0);
+    if (command === 'publish-pending') {
+      const dir = resolve(cwd, values.dir ?? PENDING_DIR);
+      if (readPendingFiles(dir, log).length === 0) {
+        log('No hay resultados pendientes.');
+        return 0;
+      }
+      const config = loadConfig(cwd);
+      const client = createClient({
+        organization: config.organization,
+        project: config.project,
+        pat: readPat(env),
+        ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+      });
+      const out = await publishPending({ dir, client, log });
+      log(`Pendientes: ${out.files} archivo(s), ${out.uploaded} resultado(s) subido(s), ${out.remaining} sin subir.`);
+      return out.remaining === 0 ? 0 : 1;
+    }
     if (positionals.length === 0) {
       log(command === 'publish' ? 'Indique al menos una carpeta de resultados de Allure.' : 'Indique la carpeta de features.');
       return 1;

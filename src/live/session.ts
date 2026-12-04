@@ -11,6 +11,7 @@ import {
 } from '../azure/test-runs.js';
 import { limitResultText } from '../core/result-fields.js';
 import { resolveLink, type Link, type Outcome } from '../links.js';
+import { writePending, type PendingFile, type PendingResult } from './pending.js';
 import type { RunRegistry } from './registry.js';
 
 export interface LiveTestEvent {
@@ -27,29 +28,7 @@ export interface LiveTestEvent {
   configuration?: string;
 }
 
-/** Resultado que no se pudo subir; nunca contiene el PAT. Task 3 fija el formato del archivo. */
-export interface PendingItem {
-  planId: number;
-  suiteId: number;
-  testCaseId: number;
-  testCaseTitle: string;
-  configuration?: string;
-  resultId?: number;
-  outcome: Outcome;
-  startedDate: string;
-  completedDate: string;
-  durationInMs: number;
-  errorMessage?: string;
-  stackTrace?: string;
-  comment?: string;
-  screenshot?: string;
-}
-
-export interface PendingData {
-  runs: { planId: number; runId?: number; name: string }[];
-  results: PendingItem[];
-  runComment: string;
-}
+export type { PendingFile, PendingResult } from './pending.js';
 
 export interface LiveSessionOptions {
   /** `null` = sin PAT o sin config: todo va a pendientes. */
@@ -62,8 +41,9 @@ export interface LiveSessionOptions {
   closeRuns: boolean;
   log: (line: string) => void;
   now?: () => Date;
-  /** Guarda los pendientes y devuelve la ruta del archivo; por defecto los deja en memoria. */
-  writePending?: (data: PendingData) => string | undefined;
+  packageName?: string;
+  /** Guarda los pendientes y devuelve la ruta del archivo; por defecto escribe en `pendingDir`. */
+  writePending?: (file: PendingFile) => string | undefined;
 }
 
 export interface LiveSummary {
@@ -95,6 +75,8 @@ interface CaseState {
   resultVersion: number;
   resultId?: number;
   shotUploaded?: string;
+  /** Hay un `addResults` de este caso sin respuesta. */
+  addInFlight: boolean;
   attempts: number;
   exhausted: boolean;
   linkError: boolean;
@@ -214,6 +196,7 @@ export class LiveSession {
           version: 0,
           synced: 0,
           resultVersion: 0,
+          addInFlight: false,
           attempts: 0,
           exhausted: false,
           linkError: false,
@@ -340,7 +323,13 @@ export class LiveSession {
       const fields = resultFields(merged);
       if (state.resultId === undefined) {
         const result: NewResult = { testPointId: pointId, testCaseId, testCaseTitle: state.title, ...fields };
-        const [id] = await addResults(this.guard(), runId, [result]);
+        state.addInFlight = true;
+        let id: number | undefined;
+        try {
+          [id] = await addResults(this.guard(), runId, [result]);
+        } finally {
+          state.addInFlight = false;
+        }
         if (id === undefined) throw new Error(`Azure DevOps no devolvió el id del resultado de TC-${testCaseId}.`);
         state.resultId = id;
       } else {
@@ -360,10 +349,10 @@ export class LiveSession {
     return [...this.cases.values()].filter((s) => !s.linkError && s.synced !== s.version);
   }
 
-  private pendingItems(): PendingItem[] {
+  private pendingItems(): PendingResult[] {
     return this.pendingCases().map((s) => {
       const m = merge(s);
-      const item: PendingItem = {
+      const item: PendingResult = {
         planId: s.link.planId,
         suiteId: s.link.suiteId,
         testCaseId: s.link.testCaseId,
@@ -372,6 +361,7 @@ export class LiveSession {
       };
       if (s.configuration !== undefined) item.configuration = s.configuration;
       if (s.resultId !== undefined) item.resultId = s.resultId;
+      if (s.addInFlight) item.addInFlight = true;
       if (m.screenshot) item.screenshot = m.screenshot;
       return item;
     });
@@ -434,11 +424,15 @@ export class LiveSession {
         return runId === undefined ? { planId, name } : { planId, runId, name };
       });
       try {
-        pendingFile = (this.opts.writePending ?? defaultWritePending)({
+        const file: PendingFile = {
+          version: 1,
+          createdAt: (this.opts.now ?? (() => new Date()))().toISOString(),
+          packageName: this.opts.packageName ?? 'suite',
+          runComment: this.opts.runComment,
           runs,
           results,
-          runComment: this.opts.runComment,
-        });
+        };
+        pendingFile = this.opts.writePending ? this.opts.writePending(file) : writePending(this.opts.pendingDir, file);
       } catch (err) {
         this.safeLog(`azure-testruns: no se pudieron guardar los pendientes (${describeError(err)}).`);
       }
@@ -474,9 +468,4 @@ export class LiveSession {
       // El log del framework tampoco debe romper la corrida.
     }
   }
-}
-
-/** Provisional hasta Task 3: los pendientes quedan en memoria y no hay archivo. */
-function defaultWritePending(_data: PendingData): string | undefined {
-  return undefined;
 }

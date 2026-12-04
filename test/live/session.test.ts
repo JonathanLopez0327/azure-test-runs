@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { AzureError, type AzureClient } from '../../src/azure/client.js';
 import { MemoryRegistry } from '../../src/live/registry.js';
-import { LiveSession, type LiveSessionOptions, type LiveTestEvent, type PendingData } from '../../src/live/session.js';
+import { readPendingFiles } from '../../src/live/pending.js';
+import { LiveSession, type LiveSessionOptions, type LiveTestEvent, type PendingFile } from '../../src/live/session.js';
 
 interface Call {
   method: string;
@@ -65,7 +69,7 @@ const tagsFor = (plan: number, suite: number, tc: number): string[] => [`@plan-$
 
 function makeSession(client: AzureClient | null, extra: Partial<LiveSessionOptions> = {}) {
   const lines: string[] = [];
-  const written: PendingData[] = [];
+  const written: PendingFile[] = [];
   const session = new LiveSession({
     client,
     registry: new MemoryRegistry(),
@@ -320,5 +324,67 @@ describe('MemoryRegistry', () => {
     await expect(registry.getOrCreate(1, () => Promise.reject(new Error('x')))).rejects.toThrow('x');
     await expect(registry.getOrCreate(1, () => Promise.resolve(9))).resolves.toBe(9);
     expect(await registry.list()).toEqual([{ planId: 1, runId: 9, pending: false }]);
+  });
+
+  it('segundo evento del mismo caso con el addResults aún en vuelo: 1 add + 1 update, dos líneas', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let held = false;
+    const { client, calls } = fakeClient((c) => {
+      if (!held && c.method === 'POST' && /results$/.test(c.path)) {
+        held = true;
+        return gate.then(() => ({ value: [{ id: 1000 }] }));
+      }
+      return 'default';
+    });
+    const { session } = makeSession(client);
+    session.onTestEnd(event(tagsFor(1, 11, 101), 'passed', 'Fila 1'));
+    await new Promise((r) => setTimeout(r, 10));
+    session.onTestEnd({ ...event(tagsFor(1, 11, 101), 'failed', 'Fila 2'), errorMessage: 'boom' });
+    await new Promise((r) => setTimeout(r, 10));
+    release();
+    await session.finish();
+    const adds = calls.filter((c) => c.method === 'POST' && /results$/.test(c.path));
+    const updates = calls.filter((c) => c.method === 'PATCH' && /results$/.test(c.path));
+    expect(adds).toHaveLength(1);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.body).toEqual([expect.objectContaining({ id: 1000, outcome: 'Failed', comment: 'Passed · Fila 1\nFailed · Fila 2' })]);
+  });
+
+  it('finish con timeout y addResults en vuelo: el pendiente queda con addInFlight', async () => {
+    const { client } = fakeClient((c) => (c.method === 'POST' && /results$/.test(c.path) ? new Promise(() => undefined) : 'default'));
+    const { session, written } = makeSession(client, { finishTimeoutMs: 30 });
+    session.onTestEnd(event(tagsFor(1, 11, 101)));
+    await session.finish();
+    expect(written[0]!.results[0]).toMatchObject({ testCaseId: 101, addInFlight: true });
+    expect(written[0]!.runs[0]).toMatchObject({ planId: 1, runId: 100 });
+  });
+
+  it('escribe el archivo real en pendingDir con createdAt de now() y el runId del run creado', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'live-pend-'));
+    try {
+      const { client } = fakeClient((c) => (c.method === 'POST' && /results$/.test(c.path) ? new AzureError(503, '503') : 'default'));
+      const { session } = makeSession(client, {
+        pendingDir: dir,
+        writePending: undefined,
+        packageName: 'mi-suite',
+        now: () => new Date('2026-12-04T10:20:30.000Z'),
+      });
+      session.onTestEnd(event(tagsFor(1, 11, 101)));
+      const summary = await session.finish();
+      const files = readPendingFiles(dir, () => undefined);
+      expect(files).toHaveLength(1);
+      expect(summary.pendingFile).toBe(files[0]!.path);
+      expect(files[0]!.file).toMatchObject({
+        version: 1,
+        createdAt: '2026-12-04T10:20:30.000Z',
+        packageName: 'mi-suite',
+        runComment: '[azure-testruns:live-x]',
+        runs: [{ planId: 1, runId: 100 }],
+        results: [{ testCaseId: 101, outcome: 'Passed' }],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
