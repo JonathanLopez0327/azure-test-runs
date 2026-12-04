@@ -24,6 +24,11 @@ describe('scanFeatures', () => {
     expect(basic[1]!.tagLine).toBeUndefined();
   });
 
+  it('expone solo los tags propios del escenario en ownTags', () => {
+    expect(basic[0]!.ownTags).toEqual(['tc-5']);
+    expect(basic[1]!.ownTags).toEqual([]);
+  });
+
   it('incluye el Background al inicio de los pasos', () => {
     expect(basic[0]!.steps.map((s) => s.text)).toEqual(['que abro la app', 'entro', 'veo el menu']);
     expect(basic[0]!.steps[0]).toMatchObject({ keyword: 'Given', type: 'Context' });

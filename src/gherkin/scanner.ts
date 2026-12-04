@@ -16,6 +16,8 @@ export interface ScenarioInfo {
   tagLine?: number;
   name: string;
   tags: string[];
+  /** Solo los tags del propio escenario (sin los heredados del feature o la regla). */
+  ownTags: string[];
   isOutline: boolean;
   steps: (GherkinStep & { type: string })[];
   examples: { header: string[]; rows: string[][] }[];
@@ -64,6 +66,7 @@ export function scanFeatures(dir: string): ScenarioInfo[] {
           ...(lastTag ? { tagLine: lastTag.location.line } : {}),
           name: sc.name,
           tags: [...inherited, ...tagNames(sc.tags)],
+          ownTags: tagNames(sc.tags),
           isOutline: sc.examples.length > 0,
           steps: [...bg, ...toSteps(sc.steps)],
           examples: sc.examples.map((e) => ({
