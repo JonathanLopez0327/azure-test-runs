@@ -70,12 +70,16 @@ function scenario(rep: AzureTestRunsReporter, title: string, tags: string[], ste
   rep.emit('suite:end', suite);
 }
 
-function startRunner(rep: AzureTestRunsReporter, capabilities: Record<string, unknown> = { platformName: 'Android' }) {
+function startRunner(
+  rep: AzureTestRunsReporter,
+  capabilities: Record<string, unknown> = { platformName: 'Android' },
+  config: Record<string, unknown> = {},
+) {
   rep.emit('runner:start', {
     cid: '0-0',
     capabilities,
     specs: ['a.feature'],
-    config: {},
+    config,
     sessionId: 's',
     isMultiremote: false,
     instanceOptions: {},
@@ -101,6 +105,10 @@ const tags = ['@android', '@plan-1', '@suite-2', '@TC-3'];
 const adds = (calls: Call[]) => calls.filter((c) => c.method === 'POST' && /results\?/.test(c.url));
 const created = (calls: Call[]) => calls.filter((c) => c.method === 'POST' && c.url.includes('/test/runs?'));
 type ResultBody = { outcome: string; errorMessage?: string; stackTrace?: string; comment?: string; testPoint: { id: string }; testCaseTitle: string }[];
+
+function registryFile(): string {
+  return join(mkdtempSync(join(tmpdir(), 'wdio-reg-')), 'runs.json');
+}
 
 let logs: string[] = [];
 let spies: { mockRestore: () => void }[] = [];
@@ -258,6 +266,72 @@ describe('reporter de WebdriverIO', () => {
     await endRunner(rep);
     expect(logs.filter((l) => l.includes('AZURE_TESTRUNS_REGISTRY'))).toHaveLength(1);
     expect(f.calls.filter((c) => c.method === 'PATCH' && c.url.includes('/test/Runs/77'))).toHaveLength(1);
+  });
+
+  it('con reporterSyncTimeout de 5 s y Azure colgado, guarda pendientes antes de que WebdriverIO deje de esperar', async () => {
+    captureLogs();
+    const cwd = suiteDir();
+    const registryDir = mkdtempSync(join(tmpdir(), 'wdio-reg-'));
+    const f = fakeFetch({ gate: new Promise<void>(() => undefined) });
+    const env = { AZURE_TESTRUNS: 'on', AZURE_DEVOPS_PAT: 'x', AZURE_TESTRUNS_REGISTRY: join(registryDir, 'runs.json') };
+    const rep = make(cwd, env, f);
+    startRunner(rep, { platformName: 'Android' }, { reporterSyncTimeout: 5000 });
+    scenario(rep, 'Login', tags, [{ title: 'a', state: 'pass' }]);
+    const started = Date.now();
+    rep.emit('runner:end', { failures: 0, cid: '0-0', retries: 0 });
+    while (!rep.isSynchronised && Date.now() - started < 6000) await new Promise((r) => setTimeout(r, 20));
+    const elapsed = Date.now() - started;
+    expect(rep.isSynchronised).toBe(true);
+    expect(elapsed).toBeLessThan(5000);
+    expect(readdirSync(join(cwd, 'azure-testruns-pending'))).toHaveLength(1);
+    expect(logs.join('\n')).toContain('reporterSyncTimeout');
+  }, 10_000);
+
+  it('con reporterSyncTimeout amplio no recorta ni avisa', async () => {
+    captureLogs();
+    const cwd = suiteDir();
+    const f = fakeFetch();
+    const rep = make(cwd, { AZURE_TESTRUNS: 'on', AZURE_DEVOPS_PAT: 'x', AZURE_TESTRUNS_REGISTRY: registryFile() }, f);
+    startRunner(rep, { platformName: 'Android' }, { reporterSyncTimeout: 120_000 });
+    scenario(rep, 'Login', tags, [{ title: 'a', state: 'pass' }]);
+    await endRunner(rep);
+    expect(logs.join('\n')).not.toContain('reporterSyncTimeout');
+  });
+
+  it('platformName desconocido avisa y no usa configuración', async () => {
+    captureLogs();
+    const cwd = suiteDir();
+    const f = fakeFetch();
+    const rep = make(cwd, { AZURE_TESTRUNS: 'on', AZURE_DEVOPS_PAT: 'x', AZURE_TESTRUNS_REGISTRY: registryFile() }, f);
+    startRunner(rep, { platformName: 'Windows' });
+    scenario(rep, 'Login', tags, [{ title: 'a', state: 'pass' }]);
+    await endRunner(rep);
+    expect(logs).toContain(
+      'azure-testruns: platformName "Windows" sin configuración en el mapa; se usará la configuración por defecto de la suite.',
+    );
+    // Sin configuración se toma el primer point del caso.
+    expect((adds(f.calls)[0]!.body as ResultBody)[0]!.testPoint.id).toBe('9');
+  });
+
+  it('hook sin título usa "Hook"; un hook global fallido se avisa una sola vez', async () => {
+    captureLogs();
+    const cwd = suiteDir();
+    const f = fakeFetch();
+    const rep = make(cwd, { AZURE_TESTRUNS: 'on', AZURE_DEVOPS_PAT: 'x', AZURE_TESTRUNS_REGISTRY: registryFile() }, f);
+    startRunner(rep);
+    for (const id of ['g1', 'g2']) {
+      rep.emit('hook:start', { uid: id, title: 'BeforeAll', parent: 'feature', cid: '0-0' });
+      rep.emit('hook:end', { uid: id, title: 'BeforeAll', parent: 'feature', cid: '0-0', error: new Error('global') });
+    }
+    const uid = 'sc-hook-empty';
+    const suite = { uid, title: 'Hook vacío', type: 'scenario', file: 'a.feature', parent: 'f', fullTitle: 'Hook vacío', cid: '0-0', tags: tags.map((name, line) => ({ name, line })) };
+    rep.emit('suite:start', suite);
+    rep.emit('hook:start', { uid: 'h2', title: '', parent: uid, cid: '0-0' });
+    rep.emit('hook:end', { uid: 'h2', title: '', parent: uid, cid: '0-0', error: new Error('falló') });
+    rep.emit('suite:end', suite);
+    await endRunner(rep);
+    expect((adds(f.calls)[0]!.body as ResultBody)[0]!.comment).toContain('Hook');
+    expect(logs.filter((l) => l.includes('hook fuera de un escenario'))).toHaveLength(1);
   });
 
   it('no lanza con eventos malformados', async () => {

@@ -82,4 +82,41 @@ describe('FileRegistry', () => {
     await new FileRegistry(path).getOrCreate(1, async () => 77);
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ runs: { '1': 77 }, pending: [] });
   });
+
+  it('con latido, un create más lento que staleLockMs no crea un segundo run', async () => {
+    const path = registryPath();
+    const opts = { staleLockMs: 150, lockRetryMs: 10, lockTimeoutMs: 3000 };
+    const a = new FileRegistry(path, opts);
+    const b = new FileRegistry(path, opts);
+    let calls = 0;
+    const create = async () => {
+      calls++;
+      await sleep(600);
+      return 42;
+    };
+    const first = a.getOrCreate(1, create);
+    await sleep(20);
+    const second = b.getOrCreate(1, create);
+    expect(await Promise.all([first, second])).toEqual([42, 42]);
+    expect(calls).toBe(1);
+    expect(existsSync(`${path}.lock`)).toBe(false);
+  });
+
+  it('no suelta un bloqueo que ya no es suyo', async () => {
+    const path = registryPath();
+    await new FileRegistry(path).getOrCreate(1, async () => {
+      // Otro proceso tomó el bloqueo (p. ej. tras darlo por viejo).
+      writeFileSync(`${path}.lock`, 'otro-dueño');
+      return 7;
+    });
+    expect(readFileSync(`${path}.lock`, 'utf8')).toBe('otro-dueño');
+  });
+
+  it('markPending usa un tope corto para el bloqueo', async () => {
+    const path = registryPath();
+    writeFileSync(`${path}.lock`, 'ajeno');
+    const started = Date.now();
+    await expect(new FileRegistry(path, { markPendingTimeoutMs: 100 }).markPending(1)).rejects.toThrow(/bloqueo/);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
 });

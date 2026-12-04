@@ -13,8 +13,9 @@ export interface AzureTestRunsWdioOptions {
   /** `platformName` (sin distinguir mayúsculas) → nombre de la configuración en Azure. */
   configurations?: Record<string, string>;
   /**
-   * Tope para vaciar la cola al terminar el worker. WebdriverIO espera al reporter solo
-   * `reporterSyncTimeout` ms (5 s por defecto): conviene subirlo por encima de este valor.
+   * Tope para vaciar la cola al terminar el worker (60 s por defecto). WebdriverIO espera al
+   * reporter solo `reporterSyncTimeout` ms (5 s por defecto), así que se recorta a
+   * `reporterSyncTimeout - 1,5 s`: para dar más tiempo hay que subir `reporterSyncTimeout`.
    */
   finishTimeoutMs?: number;
   /** Internos, solo para pruebas. */
@@ -26,6 +27,12 @@ export interface AzureTestRunsWdioOptions {
 export type AzureTestRunsReporterOptions = BaseOptions & AzureTestRunsWdioOptions;
 
 const DEFAULT_CONFIGURATIONS: Record<string, string> = { android: 'Android', ios: 'iOS' };
+const DEFAULT_FINISH_TIMEOUT_MS = 60_000;
+/** Valor por defecto de `reporterSyncTimeout` en WebdriverIO 9. */
+const DEFAULT_REPORTER_SYNC_TIMEOUT_MS = 5_000;
+/** Margen para guardar pendientes y marcar el registro antes de que WebdriverIO deje de esperar. */
+const SYNC_MARGIN_MS = 1_500;
+const MIN_FINISH_TIMEOUT_MS = 1_000;
 
 /** Un paso (test) o hook del escenario, reducido a lo que se publica. */
 interface StepRecord {
@@ -65,6 +72,7 @@ export default class AzureTestRunsReporter extends WDIOReporter {
   private readonly scenarios = new Map<string, ScenarioRecord>();
   /** Último escenario terminado: se envía cuando se sabe que no habrá reintento. */
   private buffered?: { uid: string; event: LiveTestEvent };
+  private warnedOrphanHook = false;
 
   constructor(options: AzureTestRunsReporterOptions) {
     super(options);
@@ -99,17 +107,24 @@ export default class AzureTestRunsReporter extends WDIOReporter {
       };
       if (registry) setup.registry = registry;
       if (this.azureOptions._fetchImpl) setup.fetchImpl = this.azureOptions._fetchImpl;
-      if (this.azureOptions.finishTimeoutMs !== undefined) setup.finishTimeoutMs = this.azureOptions.finishTimeoutMs;
+      const budget = this.finishBudget(runner);
+      setup.finishTimeoutMs = budget.effective;
       this.session = createLiveSetup(setup);
       if (!this.session) return;
       this.finished = false;
+
+      if (budget.clamped) {
+        log(
+          `azure-testruns: reporterSyncTimeout es ${budget.syncTimeout} ms; se esperará a Azure DevOps hasta ${budget.effective} ms al terminar el worker (no ${budget.requested} ms). Para dar más tiempo, sube reporterSyncTimeout en wdio.conf.`,
+        );
+      }
 
       if (!registryPath) {
         log(
           `azure-testruns: falta ${REGISTRY_ENV} (¿falta el servicio azure-testruns en services?). Este worker crea y cierra sus propios runs.`,
         );
       }
-      this.configuration = this.configurationFor(runner?.capabilities);
+      this.configuration = this.configurationFor(runner?.capabilities, log);
     } catch {
       // Nada del reporter debe llegar a WebdriverIO.
     }
@@ -152,6 +167,7 @@ export default class AzureTestRunsReporter extends WDIOReporter {
     this.record(test);
   }
 
+  // @wdio/cucumber-framework no emite test:end; se mantiene por robustez ante otros emisores.
   override onTestEnd(test: TestStats): void {
     this.record(test);
   }
@@ -160,8 +176,17 @@ export default class AzureTestRunsReporter extends WDIOReporter {
     try {
       const error = errorOf(hook);
       if (!hook || !error) return;
+      const title = String(hook.title ?? '').trim() || 'Hook';
       const scenario = this.scenarios.get(hook.parent ?? '');
-      scenario?.hookFailures.push({ title: hook.title, state: 'failed', error });
+      if (scenario) {
+        scenario.hookFailures.push({ title, state: 'failed', error });
+        return;
+      }
+      // BeforeAll/AfterAll globales: no pertenecen a ningún escenario ni caso.
+      if (this.session && !this.warnedOrphanHook) {
+        this.warnedOrphanHook = true;
+        console.log(`azure-testruns: falló un hook fuera de un escenario (${title}): ${error.message}. No se asocia a ningún caso de prueba.`);
+      }
     } catch {
       // idem
     }
@@ -249,13 +274,30 @@ export default class AzureTestRunsReporter extends WDIOReporter {
     return event;
   }
 
-  private configurationFor(capabilities: unknown): string | undefined {
+  private finishBudget(runner: RunnerStats | undefined): {
+    effective: number;
+    requested: number;
+    syncTimeout: number;
+    clamped: boolean;
+  } {
+    const configured = (runner?.config as { reporterSyncTimeout?: unknown } | undefined)?.reporterSyncTimeout;
+    const syncTimeout =
+      typeof configured === 'number' && Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_REPORTER_SYNC_TIMEOUT_MS;
+    const requested = this.azureOptions.finishTimeoutMs ?? DEFAULT_FINISH_TIMEOUT_MS;
+    const effective = Math.max(MIN_FINISH_TIMEOUT_MS, Math.min(requested, syncTimeout - SYNC_MARGIN_MS));
+    return { effective, requested, syncTimeout, clamped: effective < requested };
+  }
+
+  private configurationFor(capabilities: unknown, log: (line: string) => void): string | undefined {
     const caps = (capabilities ?? {}) as Record<string, unknown>;
     const platform = caps.platformName ?? caps['appium:platformName'];
     if (typeof platform !== 'string' || !platform) return undefined;
     const map = this.azureOptions.configurations ?? DEFAULT_CONFIGURATIONS;
     const wanted = platform.toLowerCase();
     const entry = Object.entries(map).find(([key]) => key.toLowerCase() === wanted);
+    if (!entry) {
+      log(`azure-testruns: platformName "${platform}" sin configuración en el mapa; se usará la configuración por defecto de la suite.`);
+    }
     return entry?.[1];
   }
 }

@@ -411,13 +411,6 @@ export class LiveSession {
     let pendingFile: string | undefined;
     if (results.length > 0) {
       const plans = [...new Set(results.map((r) => r.planId))];
-      for (const planId of plans) {
-        try {
-          await this.opts.registry.markPending(planId);
-        } catch (err) {
-          this.safeLog(`Plan ${planId}: no se pudo marcar el run como pendiente (${describeError(err)}).`);
-        }
-      }
       const runs = plans.map((planId) => {
         const runId = this.runIds.get(planId);
         const name = this.runNameFor(planId);
@@ -435,6 +428,14 @@ export class LiveSession {
         pendingFile = this.opts.writePending ? this.opts.writePending(file) : writePending(this.opts.pendingDir, file);
       } catch (err) {
         this.safeLog(`azure-testruns: no se pudieron guardar los pendientes (${describeError(err)}).`);
+      }
+      // Primero el archivo (lo que no se puede perder) y después la marca en el registro.
+      for (const planId of plans) {
+        try {
+          await this.opts.registry.markPending(planId);
+        } catch (err) {
+          this.safeLog(`Plan ${planId}: no se pudo marcar el run como pendiente (${describeError(err)}).`);
+        }
       }
     }
     return this.summary(pendingFile, results.length);
