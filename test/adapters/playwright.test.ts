@@ -130,6 +130,28 @@ describe('reporter de Playwright', () => {
     expect(r.comment).not.toContain('click');
   });
 
+  it('quita los códigos ANSI de color del mensaje y la traza de Playwright', async () => {
+    const cwd = suiteDir();
+    const { reporter, f, restore } = make(cwd, { AZURE_TESTRUNS: 'on', AZURE_DEVOPS_PAT: 'x' });
+    reporter.onBegin(config(cwd, cwd), {} as Suite);
+    reporter.onTestEnd(
+      test_(tags),
+      result({
+        status: 'failed',
+        error: {
+          message: '\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).toBe(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m',
+          stack: 'Error: \u001b[31mfallo\u001b[39m\n    at x.ts:1:1',
+        },
+      }),
+    );
+    await reporter.onEnd(end);
+    restore();
+    const add = f.calls.find((c) => c.method === 'POST' && /results\?/.test(c.url))!;
+    const r = (add.body as { errorMessage: string; stackTrace: string }[])[0]!;
+    expect(r.errorMessage).toBe('expect(received).toBe(expected)');
+    expect(r.stackTrace).toBe('Error: fallo\n    at x.ts:1:1');
+  });
+
   it('prueba de API sin tags queda en "sin vínculo" y se imprime', async () => {
     const cwd = suiteDir();
     const { reporter, f, logs, restore } = make(cwd, { AZURE_TESTRUNS: 'on', AZURE_DEVOPS_PAT: 'x' });

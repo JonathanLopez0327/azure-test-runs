@@ -5,6 +5,7 @@ import {
   completeRun,
   createRun,
   getTestPoints,
+  listRunResults,
   updateResults,
   type NewResult,
   type ResultUpdate,
@@ -75,7 +76,10 @@ interface CaseState {
   resultVersion: number;
   resultId?: number;
   shotUploaded?: string;
-  /** Hay un `addResults` de este caso sin respuesta. */
+  /**
+   * Un `addResults` de este caso no tuvo respuesta clara (en vuelo, 5xx, conexión cortada o sin id):
+   * el resultado pudo crearse en Azure, así que antes de volver a agregarlo se busca en el run.
+   */
   addInFlight: boolean;
   attempts: number;
   exhausted: boolean;
@@ -145,6 +149,12 @@ function resultFields(m: Merged): Omit<ResultUpdate, 'id'> {
   return limitResultText(fields);
 }
 
+/** Aviso cuando el caso tiene un punto por configuración y no se indicó cuál usar. */
+export function severalPointsWarning(testCaseId: number, points: { configurationName: string }[]): string {
+  const names = points.map((p) => p.configurationName || '(sin nombre)').join(', ');
+  return `TC-${testCaseId} tiene varios puntos (${names}); se usó "${points[0]!.configurationName}". Indique la configuración.`;
+}
+
 function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -159,6 +169,8 @@ export class LiveSession {
   private readonly points = new Map<string, number | null>();
   private readonly runIds = new Map<number, number>();
   private readonly runNames = new Map<number, string>();
+  /** Planes cuyo run ya se cerró en esta sesión. */
+  private readonly closedPlans = new Set<number>();
   private readonly unlinked: string[] = [];
   private readonly linkErrors: string[] = [];
   private chain: Promise<void> = Promise.resolve();
@@ -306,6 +318,9 @@ export class LiveSession {
     if (pointId === undefined) {
       const points = await getTestPoints(this.guard(), planId, suiteId, testCaseId, state.configuration);
       pointId = points[0]?.id ?? null;
+      if (state.configuration === undefined && points.length > 1) {
+        this.safeLog(severalPointsWarning(testCaseId, points));
+      }
       this.points.set(pointKey, pointId);
     }
     if (pointId === null) {
@@ -321,25 +336,41 @@ export class LiveSession {
     const merged = merge(state);
     if (state.resultVersion !== version) {
       const fields = resultFields(merged);
+      if (state.resultId === undefined && state.addInFlight) {
+        // Un intento anterior pudo crear el resultado: se reutiliza en vez de duplicarlo.
+        const existing = (await listRunResults(this.guard(), runId)).find((r) => r.pointId === pointId);
+        if (existing) state.resultId = existing.id;
+      }
       if (state.resultId === undefined) {
         const result: NewResult = { testPointId: pointId, testCaseId, testCaseTitle: state.title, ...fields };
+        const client = this.guard();
         state.addInFlight = true;
         let id: number | undefined;
         try {
-          [id] = await addResults(this.guard(), runId, [result]);
-        } finally {
-          state.addInFlight = false;
+          [id] = await addResults(client, runId, [result]);
+        } catch (err) {
+          // Con 401/403 Azure no guardó nada; cualquier otro fallo es ambiguo y addInFlight sigue en true.
+          if (isAuthFailure(err)) state.addInFlight = false;
+          throw err;
         }
         if (id === undefined) throw new Error(`Azure DevOps no devolvió el id del resultado de TC-${testCaseId}.`);
+        state.addInFlight = false;
         state.resultId = id;
       } else {
+        state.addInFlight = false;
         await updateResults(this.guard(), runId, [{ id: state.resultId, ...fields }]);
       }
       state.resultVersion = version;
     }
 
     if (merged.outcome === 'Failed' && merged.screenshot && state.shotUploaded !== merged.screenshot) {
-      await addResultScreenshot(this.guard(), runId, state.resultId!, merged.screenshot);
+      // El resultado ya está guardado: la captura es de mejor esfuerzo y no deja el caso pendiente.
+      try {
+        await addResultScreenshot(this.guard(), runId, state.resultId!, merged.screenshot);
+      } catch (err) {
+        if (err instanceof BreakerOpen || isAuthFailure(err)) throw err;
+        this.safeLog(`Plan ${planId}: no se pudo adjuntar la captura de TC-${testCaseId} (${describeError(err)}); el resultado sí se subió.`);
+      }
       state.shotUploaded = merged.screenshot;
     }
     state.synced = version;
@@ -374,6 +405,7 @@ export class LiveSession {
       if (withPending.has(planId) || !this.canCall()) continue;
       try {
         await completeRun(this.guard(), runId, 'Completed');
+        this.closedPlans.add(planId);
       } catch (err) {
         if (err instanceof BreakerOpen) return;
         if (isAuthFailure(err)) {
@@ -408,9 +440,22 @@ export class LiveSession {
     }
 
     const results = this.pendingItems();
+    const pendingPlans = new Set(results.map((r) => r.planId));
+    // Tras el tope, los runs sin pendientes que no se alcanzaron a cerrar van al archivo (sin resultados)
+    // para que publish-pending los cierre.
+    const unclosed =
+      outcome === 'timeout' && this.opts.closeRuns
+        ? [...this.runIds.keys()].filter((planId) => !pendingPlans.has(planId) && !this.closedPlans.has(planId))
+        : [];
+    if (unclosed.length > 0) {
+      const ids = unclosed.map((planId) => this.runIds.get(planId)).join(', ');
+      this.safeLog(
+        `azure-testruns: no se alcanzaron a cerrar los runs ${ids}; quedan InProgress y npx azure-testruns publish-pending los cerrará.`,
+      );
+    }
     let pendingFile: string | undefined;
-    if (results.length > 0) {
-      const plans = [...new Set(results.map((r) => r.planId))];
+    if (results.length > 0 || unclosed.length > 0) {
+      const plans = [...pendingPlans, ...unclosed];
       const runs = plans.map((planId) => {
         const runId = this.runIds.get(planId);
         const name = this.runNameFor(planId);
@@ -429,13 +474,15 @@ export class LiveSession {
       } catch (err) {
         this.safeLog(`azure-testruns: no se pudieron guardar los pendientes (${describeError(err)}).`);
       }
-      // Primero el archivo (lo que no se puede perder) y después la marca en el registro.
-      for (const planId of plans) {
-        try {
-          await this.opts.registry.markPending(planId);
-        } catch (err) {
-          this.safeLog(`Plan ${planId}: no se pudo marcar el run como pendiente (${describeError(err)}).`);
-        }
+    }
+    // Solo se confirma el plan si a este worker no le queda nada pendiente en él; sin confirmación
+    // el servicio de WebdriverIO deja el run InProgress.
+    for (const planId of this.runIds.keys()) {
+      if (pendingPlans.has(planId)) continue;
+      try {
+        await this.opts.registry.markClean(planId);
+      } catch (err) {
+        this.safeLog(`Plan ${planId}: no se pudo confirmar el run en el registro (${describeError(err)}); quedará InProgress.`);
       }
     }
     return this.summary(pendingFile, results.length);

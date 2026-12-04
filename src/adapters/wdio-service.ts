@@ -4,7 +4,9 @@ import { dirname, join } from 'node:path';
 import { createClient, isAuthFailure, type AzureClient } from '../azure/client.js';
 import { completeRun } from '../azure/test-runs.js';
 import { loadConfig, readPat } from '../config.js';
-import { FileRegistry, REGISTRY_ENV } from '../live/file-registry.js';
+import { emptyRegistryData, FileRegistry, REGISTRY_ENV } from '../live/file-registry.js';
+import { isRunClean, type RegisteredRun } from '../live/registry.js';
+import { STAMP_ENV } from '../live/setup.js';
 
 // Sin imports de WebdriverIO en tiempo de ejecución: este módulo corre en el proceso lanzador.
 
@@ -27,6 +29,7 @@ function describeError(err: unknown): string {
 export default class AzureTestRunsService {
   private readonly options: AzureTestRunsServiceOptions;
   private registryPath: string | undefined;
+  private stamp: string | undefined;
 
   // WebdriverIO construye los servicios con (opciones, capabilities, config); aquí solo se guardan las opciones.
   constructor(options: AzureTestRunsServiceOptions = {}, _capabilities?: unknown, _config?: unknown) {
@@ -48,9 +51,14 @@ export default class AzureTestRunsService {
   onPrepare(): void {
     try {
       if (this.env.AZURE_TESTRUNS !== 'on') return;
+      // Misma hora para todos los workers: un solo nombre y comentario de run por corrida.
+      const stamp = new Date().toISOString();
+      this.stamp = stamp;
+      this.env[STAMP_ENV] = stamp;
+      process.env[STAMP_ENV] = stamp;
       const dir = mkdtempSync(join(tmpdir(), 'azure-testruns-'));
       const path = join(dir, 'runs.json');
-      writeFileSync(path, JSON.stringify({ runs: {}, pending: [] }));
+      writeFileSync(path, JSON.stringify(emptyRegistryData()));
       this.registryPath = path;
       // Los workers heredan process.env del lanzador.
       this.env[REGISTRY_ENV] = path;
@@ -64,11 +72,15 @@ export default class AzureTestRunsService {
     try {
       if (this.env.AZURE_TESTRUNS !== 'on') return;
       const path = this.registryPath ?? this.env[REGISTRY_ENV];
-      if (!path) return;
+      if (!path) {
+        this.removeStamp();
+        return;
+      }
       try {
         await this.closeRuns(path);
       } finally {
         this.removeRegistry(path);
+        this.removeStamp();
       }
     } catch (err) {
       this.log(`azure-testruns: error inesperado al cerrar los runs (${describeError(err)}).`);
@@ -76,7 +88,7 @@ export default class AzureTestRunsService {
   }
 
   private async closeRuns(path: string): Promise<void> {
-    let runs: { planId: number; runId: number; pending: boolean }[];
+    let runs: RegisteredRun[];
     try {
       runs = await new FileRegistry(path).list();
     } catch (err) {
@@ -85,12 +97,15 @@ export default class AzureTestRunsService {
     }
     if (runs.length === 0) return;
 
-    for (const run of runs.filter((r) => r.pending)) {
+    // Solo se cierra un run si todos los workers que lo usaron confirmaron que subieron todo.
+    // Un worker caído o que no pudo confirmar deja el run InProgress: nunca se cierra incompleto.
+    for (const run of runs.filter((r) => !isRunClean(r))) {
+      const missing = run.touchedBy.filter((w) => !run.cleanBy.includes(w)).length;
       this.log(
-        `azure-testruns: Plan ${run.planId}: el run ${run.runId} queda InProgress porque hay resultados pendientes; súbelos con npx azure-testruns publish-pending.`,
+        `azure-testruns: Plan ${run.planId}: el run ${run.runId} queda InProgress porque ${missing} worker(s) no confirmaron que subieron todo (resultados pendientes o worker interrumpido); súbelos con npx azure-testruns publish-pending.`,
       );
     }
-    const toClose = runs.filter((r) => !r.pending);
+    const toClose = runs.filter(isRunClean);
     if (toClose.length === 0) return;
 
     let client: AzureClient;
@@ -122,6 +137,13 @@ export default class AzureTestRunsService {
         this.log(`azure-testruns: Plan ${run.planId}: no se pudo cerrar el run ${run.runId} (${describeError(err)}).`);
       }
     }
+  }
+
+  private removeStamp(): void {
+    if (this.stamp === undefined) return;
+    if (process.env[STAMP_ENV] === this.stamp) delete process.env[STAMP_ENV];
+    if (this.env[STAMP_ENV] === this.stamp) delete this.env[STAMP_ENV];
+    this.stamp = undefined;
   }
 
   private removeRegistry(path: string): void {

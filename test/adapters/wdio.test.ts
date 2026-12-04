@@ -38,6 +38,7 @@ function fakeFetch(opts: { delayMs?: number; gate?: Promise<void> } = {}) {
           { id: 10, configuration: { name: 'iOS' } },
         ],
       };
+    else if (init.method === 'GET' && /results\?/.test(url)) payload = { value: [] };
     else if (init.method === 'POST' && /results\?/.test(url)) payload = { value: (body as unknown[]).map(() => ({ id: nextResult++ })) };
     return new Response(JSON.stringify(payload), { status: 200 });
   };
@@ -355,6 +356,7 @@ describe('servicio de WebdriverIO + dos workers', () => {
   afterEach(() => {
     if (saved === undefined) delete process.env.AZURE_TESTRUNS_REGISTRY;
     else process.env.AZURE_TESTRUNS_REGISTRY = saved;
+    delete process.env.AZURE_TESTRUNS_STAMP;
   });
 
   it('exporta la clase también como launcher', () => {
@@ -405,7 +407,7 @@ describe('servicio de WebdriverIO + dos workers', () => {
     expect(existsSync(dirname(registry!))).toBe(false);
   });
 
-  it('onComplete deja InProgress los runs marcados pending y cierra los demás', async () => {
+  it('onComplete deja InProgress los runs que un worker usó y no confirmó, y cierra los confirmados', async () => {
     captureLogs();
     const cwd = suiteDir();
     const f = fakeFetch();
@@ -415,13 +417,59 @@ describe('servicio de WebdriverIO + dos workers', () => {
     const reg = new FileRegistry(env.AZURE_TESTRUNS_REGISTRY!);
     await reg.getOrCreate(1, async () => 101);
     await reg.getOrCreate(2, async () => 102);
-    await reg.markPending(2);
+    // El plan 2 tiene pendientes (o falló la confirmación): no se confirma.
+    await reg.markClean(1);
     await service.onComplete();
     const patched = f.calls.filter((c) => c.method === 'PATCH').map((c) => c.url);
     expect(patched).toHaveLength(1);
     expect(patched[0]).toContain('/test/Runs/101');
     expect(logs.join('\n')).toContain('102');
     expect(logs.join('\n')).toContain('publish-pending');
+  });
+
+  it('un worker que usó el run y murió sin confirmar: el run queda InProgress aunque otro confirme', async () => {
+    captureLogs();
+    const cwd = suiteDir();
+    const f = fakeFetch();
+    const env: NodeJS.ProcessEnv = { AZURE_TESTRUNS: 'on', AZURE_DEVOPS_PAT: 'x' };
+    const service = new AzureTestRunsService({ _env: env, _cwd: cwd, _fetchImpl: f.impl });
+    service.onPrepare();
+    const alive = new FileRegistry(env.AZURE_TESTRUNS_REGISTRY!, { workerId: 'vivo' });
+    const crashed = new FileRegistry(env.AZURE_TESTRUNS_REGISTRY!, { workerId: 'caido' });
+    await alive.getOrCreate(1, async () => 101);
+    await crashed.getOrCreate(1, async () => 999);
+    await alive.markClean(1);
+    await service.onComplete();
+    expect(f.calls.filter((c) => c.method === 'PATCH')).toEqual([]);
+    expect(logs.join('\n')).toContain('el run 101 queda InProgress porque 1 worker(s) no confirmaron');
+  });
+
+  it('onPrepare fija AZURE_TESTRUNS_STAMP: los dos workers usan el mismo nombre y comentario de run', async () => {
+    captureLogs();
+    delete process.env.AZURE_TESTRUNS_REGISTRY;
+    const cwd = suiteDir();
+    const f = fakeFetch();
+    const env: NodeJS.ProcessEnv = { AZURE_TESTRUNS: 'on', AZURE_DEVOPS_PAT: 'x' };
+    const service = new AzureTestRunsService({ _env: env, _cwd: cwd, _fetchImpl: f.impl });
+    service.onPrepare();
+    const stamp = env.AZURE_TESTRUNS_STAMP;
+    expect(stamp).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(process.env.AZURE_TESTRUNS_STAMP).toBe(stamp);
+    // Sin registro compartido cada worker crea su run, pero con el mismo comentario.
+    const w1 = make(cwd, { ...env, AZURE_TESTRUNS_REGISTRY: registryFile() }, f);
+    const w2 = make(cwd, { ...env, AZURE_TESTRUNS_REGISTRY: registryFile() }, f);
+    startRunner(w1);
+    startRunner(w2);
+    scenario(w1, 'Login', tags, [{ title: 'a', state: 'pass' }]);
+    scenario(w2, 'Login', tags, [{ title: 'a', state: 'pass' }]);
+    await Promise.all([endRunner(w1), endRunner(w2)]);
+    const bodies = created(f.calls).map((c) => c.body as { name: string; comment: string });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]!.comment).toBe(`[azure-testruns:live-${stamp}]`);
+    expect(bodies[1]).toEqual(bodies[0]);
+    await service.onComplete();
+    expect(env.AZURE_TESTRUNS_STAMP).toBeUndefined();
+    expect(process.env.AZURE_TESTRUNS_STAMP).toBeUndefined();
   });
 
   it('onComplete no lanza sin PAT ni con Azure caído', async () => {

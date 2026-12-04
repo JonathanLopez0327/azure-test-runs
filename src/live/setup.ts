@@ -6,6 +6,19 @@ import { MemoryRegistry, type RunRegistry } from './registry.js';
 import { LiveSession } from './session.js';
 
 export const PENDING_DIR = 'azure-testruns-pending';
+/**
+ * Hora de inicio de la corrida (ISO) que fija el servicio de WebdriverIO en `onPrepare`: todos los
+ * workers usan el mismo nombre y comentario de run, y publish-pending los reconoce como una sola corrida.
+ */
+export const STAMP_ENV = 'AZURE_TESTRUNS_STAMP';
+
+/** La hora compartida de `AZURE_TESTRUNS_STAMP` si es válida. */
+function sharedStamp(env: NodeJS.ProcessEnv): Date | undefined {
+  const raw = env[STAMP_ENV];
+  if (!raw) return undefined;
+  const date = new Date(raw);
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
 
 export interface LiveSetupOptions {
   cwd: string;
@@ -26,7 +39,7 @@ export interface LiveSetupOptions {
 export function createLiveSetup(opts: LiveSetupOptions): LiveSession | null {
   try {
     if (opts.env.AZURE_TESTRUNS !== 'on') return null;
-    const now = (opts.now ?? (() => new Date()))();
+    const now = sharedStamp(opts.env) ?? (opts.now ?? (() => new Date()))();
 
     let client: AzureClient | null = null;
     try {

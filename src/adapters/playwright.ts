@@ -14,6 +14,11 @@ export interface AzureTestRunsReporterOptions {
   _cwd?: string;
 }
 
+/** Playwright colorea los mensajes de `expect` con códigos ANSI; en Azure se verían como basura. */
+function stripAnsi(text: string): string {
+  return text.replace(/\u001b\[[0-9;]*m/g, '');
+}
+
 /** Títulos de los `test.step` que fallaron, recorriendo el árbol completo. */
 function failedSteps(steps: readonly TestStep[] | undefined, out: string[] = []): string[] {
   for (const step of steps ?? []) {
@@ -70,8 +75,8 @@ export default class AzureTestRunsReporter implements Reporter {
         stop: start + result.duration,
         failedSteps: failedSteps(result.steps),
       };
-      if (result.error?.message) event.errorMessage = result.error.message;
-      if (result.error?.stack) event.stackTrace = result.error.stack;
+      if (result.error?.message) event.errorMessage = stripAnsi(result.error.message);
+      if (result.error?.stack) event.stackTrace = stripAnsi(result.error.stack);
       if (this.options.configuration !== undefined) event.configuration = this.options.configuration;
 
       const shot = result.attachments.find((a) => a.contentType === 'image/png' && a.path);

@@ -7,7 +7,7 @@ CLI que conecta una suite de pruebas automatizadas con Azure DevOps Test Plans:
 - `publish-pending` sube los resultados que el reporter no pudo subir.
 - `sync-cases` crea los Test Cases de Azure a partir de los `.feature` (Gherkin) y escribe el tag `@TC-<id>` en cada escenario.
 
-Funciona con suites Playwright y WebdriverIO. Requiere Node 20 o superior.
+Funciona con suites Playwright y WebdriverIO, ESM o CommonJS. Requiere Node 20.19 o superior dentro de la rama 20, o Node 22.12 o superior (versiones en las que `require()` carga módulos ES: Playwright resuelve los reporters con `require`).
 
 ## Instalación
 
@@ -84,6 +84,12 @@ reporter: [
 
 Solo se sube el **último intento** de cada prueba: un reintento que pasa cuenta como `Passed`.
 
+Los mensajes de error se suben sin los códigos de color (ANSI) que agrega Playwright.
+
+Si el caso tiene un punto por configuración en la suite y no se indica `configuration`, se usa el primero y se avisa una vez por caso: `TC-<id> tiene varios puntos (<nombres>); se usó "<nombre>". Indique la configuración.`
+
+**Con `--shard`** cada shard es una corrida aparte de Playwright: crea su propio run por plan (no se combinan en uno).
+
 ### WebdriverIO
 
 WebdriverIO 9 no resuelve el nombre `'azure-testruns/wdio-service'` como texto: hay que importar las clases en el `wdio.conf`. Requiere `@wdio/reporter` ^9.31.2.
@@ -106,7 +112,10 @@ export const config = {
 
 - **Android / iOS automático.** Se detecta con el `platformName` de las capabilities de cada worker. El mapa por defecto es `{ android: 'Android', ios: 'iOS' }`; `configurations` permite cambiarlo.
 - **`reporterSyncTimeout: 70000` (recomendado).** WebdriverIO solo espera al reporter ese tiempo al cerrar cada worker (5000 ms por defecto). Con el valor por defecto el reporter espera a Azure unos 3,5 s y avisa con una sugerencia; lo que no alcanzó a subir va a pendientes, no se pierde.
-- El servicio coordina los runs entre workers; cada worker puede escribir su propio archivo de pendientes.
+- El servicio coordina los runs entre workers: fija una hora común (`AZURE_TESTRUNS_STAMP`) para que todos usen el mismo nombre y comentario de run, y al final cierra cada run solo si **todos** los workers que lo usaron confirmaron que subieron todo. Si un worker dejó pendientes, no pudo confirmar o se cayó, el run queda `InProgress` y se avisa; `publish-pending` lo cierra después.
+- Cada worker puede escribir su propio archivo de pendientes; `publish-pending` los reconoce como una sola corrida (mismo comentario de run) y sube todo al mismo run.
+- **Sin el servicio** cada worker crea y cierra sus propios runs: un run por plan y por worker.
+- **Sin capturas.** El reporter de WebdriverIO no adjunta capturas de pantalla a los resultados (solo el de Playwright lo hace).
 - No se admite Cucumber con `scenarioLevelReporter: true`.
 - Los reintentos a nivel de spec (`specFileRetries`) no se consolidan: un reintento que pasa sigue contando como `Failed`.
 
@@ -126,6 +135,10 @@ Cuando el problema esté resuelto, suba lo pendiente:
 ```bash
 npx azure-testruns publish-pending [--dir <carpeta>]
 ```
+
+Ejecute `publish-pending` **de a uno** (no dos a la vez sobre la misma carpeta): no hay bloqueo entre ejecuciones y podrían duplicar resultados.
+
+Los archivos de una misma corrida comparten el run de cada plan, y los runs se cierran al final, solo si no les queda nada pendiente en ningún archivo. Si un archivo no tiene el id del run (el reporter no alcanzó a guardarlo), antes de crear otro se busca en Azure un run con la huella del comentario de la corrida y se reutiliza. Si el reporter no alcanzó a cerrar un run, deja un archivo sin resultados que solo sirve para que `publish-pending` lo cierre. Una captura que no se puede adjuntar se avisa y no deja el resultado pendiente.
 
 Un archivo de pendientes se borra solo cuando todo lo que contiene subió. Los resultados cuyo Test Case no tiene punto en la suite del plan pasan a `unlinkable`: se conservan en el archivo (que no se borra) y no cuentan para el código de salida 1; corrija el vínculo en Azure. Si Azure responde 401 o 403, `publish-pending` detiene toda la publicación y deja intactos los archivos restantes.
 
@@ -243,11 +256,13 @@ Si el pipeline define `BUILD_BUILDID`, el run se asocia a ese build; si define `
 - Los escenarios marcados `@skip` también se crean como Test Case.
 - Con WebdriverIO, un mismo caso ejecutado en dos workers puede quedar con dos resultados en el run.
 - Los casos que agotaron los reintentos de subida quedan en pendientes hasta que se ejecute `publish-pending`.
+- El reporter de WebdriverIO no adjunta capturas de pantalla.
+- Playwright con `--shard`, y WebdriverIO sin el servicio, crean un run por shard o por worker.
 
 ## Desarrollo
 
 ```bash
-npm test          # vitest
+npm test          # compila (para la prueba de carga desde CommonJS) y corre vitest
 npm run typecheck # tsc --noEmit
 npm run build     # compila a dist/
 ```

@@ -13,7 +13,11 @@ interface Call {
   query?: Record<string, unknown>;
 }
 
-function fakeClient(override?: (call: Call, index: number) => Error | undefined, existing: { id: number; testPoint: { id: string } }[] = []) {
+function fakeClient(
+  override?: (call: Call, index: number) => Error | undefined,
+  existing: { id: number; testPoint: { id: string } }[] = [],
+  runsList: { id: number; state?: string; comment?: string }[] = [],
+) {
   const calls: Call[] = [];
   let nextRun = 500;
   let nextResult = 9000;
@@ -29,6 +33,7 @@ function fakeClient(override?: (call: Call, index: number) => Error | undefined,
       const err = override?.(call, index);
       if (err) throw err;
       if (method === 'POST' && path === 'test/runs') return { id: nextRun++ } as T;
+      if (method === 'GET' && path === 'test/runs') return { value: runsList } as T;
       if (method === 'GET' && path.includes('/TestPoint')) return { value: [{ id: Number(o.query?.testCaseId) * 10 }] } as T;
       if (method === 'GET' && /^test\/Runs\/\d+\/results$/.test(path)) return { value: existing } as T;
       if (method === 'POST' && /^test\/Runs\/\d+\/results$/.test(path)) {
@@ -139,7 +144,8 @@ describe('publishPending', () => {
     expect(out.uploaded).toBe(0);
     expect(out.remaining).toBe(2);
     expect(out.deleted).toEqual([]);
-    expect(calls).toHaveLength(1);
+    // La búsqueda del run por huella y la creación que responde 401; después, nada más.
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET test/runs', 'POST test/runs']);
     expect(lines.filter((l) => l.includes('rechazó el PAT'))).toHaveLength(1);
     expect(existsSync(first)).toBe(true);
     expect(readPendingFiles(dir, () => undefined).find((f) => f.path === second)!.file).toEqual(before);
@@ -205,6 +211,79 @@ describe('publishPending', () => {
     expect(kept!.file.results).toEqual([]);
     expect(kept!.file.runs).toEqual([]);
     expect(kept!.file.unlinkable?.map((r) => r.testCaseId)).toEqual([999]);
+  });
+
+  it('dos archivos de la misma corrida sin runId: un solo run, cerrado una vez al final', async () => {
+    const a = writePending(dir, { ...file([result(101)]), createdAt: '2026-12-04T10:00:00.000Z' });
+    const b = writePending(dir, { ...file([result(102)]), createdAt: '2026-12-04T10:00:01.000Z' });
+    const { client, calls } = fakeClient();
+    const out = await publishPending({ dir, root: dir, client, log });
+    expect(calls.filter((c) => c.method === 'POST' && c.path === 'test/runs')).toHaveLength(1);
+    expect(calls.filter(isAdd).map((c) => c.path)).toEqual(['test/Runs/500/results', 'test/Runs/500/results']);
+    expect(calls.filter(isComplete)).toEqual([expect.objectContaining({ path: 'test/Runs/500' })]);
+    expect(out).toEqual({ files: 2, uploaded: 2, remaining: 0, unclosedRuns: 0, deleted: [a, b] });
+  });
+
+  it('dos archivos con el mismo runId: completeRun una sola vez, después de subir los dos', async () => {
+    writePending(dir, { ...file([result(101)], 123), createdAt: '2026-12-04T10:00:00.000Z' });
+    writePending(dir, { ...file([result(102)], 123), createdAt: '2026-12-04T10:00:01.000Z' });
+    const { client, calls } = fakeClient();
+    await publishPending({ dir, root: dir, client, log });
+    const completes = calls.map((c, i) => ({ c, i })).filter(({ c }) => isComplete(c));
+    expect(completes).toHaveLength(1);
+    const lastAdd = calls.map((c, i) => ({ c, i })).filter(({ c }) => isAdd(c)).at(-1)!.i;
+    expect(calls.filter(isAdd)).toHaveLength(2);
+    expect(completes[0]!.i).toBeGreaterThan(lastAdd);
+  });
+
+  it('un archivo de la corrida queda con pendientes: el run compartido no se cierra', async () => {
+    writePending(dir, { ...file([result(101)], 123), createdAt: '2026-12-04T10:00:00.000Z' });
+    const second = writePending(dir, { ...file([result(102)], 123), createdAt: '2026-12-04T10:00:01.000Z' });
+    let adds = 0;
+    const { client, calls } = fakeClient((c) => (isAdd(c) && ++adds === 2 ? new AzureError(503, '503') : undefined));
+    const out = await publishPending({ dir, root: dir, client, log });
+    expect(calls.some(isComplete)).toBe(false);
+    expect(out).toMatchObject({ uploaded: 1, remaining: 1 });
+    const files = readPendingFiles(dir, () => undefined);
+    expect(files.find((f) => f.path === second)!.file.results.map((r) => r.testCaseId)).toEqual([102]);
+    // El primer archivo conserva el run abierto para cerrarlo en la próxima publicación.
+    expect(files.find((f) => f.path !== second)!.file).toMatchObject({ results: [], runs: [{ planId: 1, runId: 123 }] });
+  });
+
+  it('sin runId pero con un run de la misma corrida en Azure (huella del comentario): lo reutiliza', async () => {
+    writePending(dir, file([result(101)]));
+    const { client, calls } = fakeClient(undefined, [], [
+      { id: 40, state: 'InProgress', comment: '[azure-testruns:otra]' },
+      { id: 41, state: 'InProgress', comment: '[azure-testruns:live-x]' },
+    ]);
+    await publishPending({ dir, root: dir, client, log });
+    expect(calls.find((c) => c.method === 'GET' && c.path === 'test/runs')?.query).toMatchObject({ planId: 1 });
+    expect(calls.some((c) => c.method === 'POST' && c.path === 'test/runs')).toBe(false);
+    expect(calls.filter(isAdd).map((c) => c.path)).toEqual(['test/Runs/41/results']);
+    expect(calls.filter(isComplete).map((c) => c.path)).toEqual(['test/Runs/41']);
+  });
+
+  it('la captura que falla (no de credenciales) se avisa y el resultado cuenta como subido', async () => {
+    const png = join(dir, 'shot.png');
+    writeFileSync(png, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('x')]));
+    const sub = join(dir, 'pend');
+    const path = writePending(sub, file([result(101, { outcome: 'Failed', screenshot: png })]));
+    const { client } = fakeClient((c) => (c.path.includes('/attachments') ? new AzureError(500, 'x') : undefined));
+    const out = await publishPending({ dir: sub, root: dir, client, log });
+    expect(out).toMatchObject({ uploaded: 1, remaining: 0, deleted: [path] });
+    expect(lines.join('\n')).toContain('no se pudo adjuntar la captura de TC-101');
+  });
+
+  it('sin configuración y con varios puntos: avisa cuál usó', async () => {
+    writePending(dir, file([result(101)]));
+    const { client } = fakeClient();
+    const base = client.request.bind(client);
+    client.request = (async (method: string, p: string, o?: { query?: Record<string, unknown> }) =>
+      method === 'GET' && p.includes('/TestPoint')
+        ? { value: [{ id: 1, configuration: { name: 'Android' } }, { id: 2, configuration: { name: 'iOS' } }] }
+        : base(method, p, o as never)) as AzureClient['request'];
+    await publishPending({ dir, root: dir, client, log });
+    expect(lines).toContain('TC-101 tiene varios puntos (Android, iOS); se usó "Android". Indique la configuración.');
   });
 
   it('un run que no se pudo cerrar se informa aparte de los resultados', async () => {

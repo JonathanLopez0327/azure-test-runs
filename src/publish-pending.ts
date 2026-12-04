@@ -5,6 +5,7 @@ import {
   addResultScreenshot,
   completeRun,
   createRun,
+  findRunByFingerprint,
   getTestPoints,
   listRunResults,
   updateResults,
@@ -12,6 +13,7 @@ import {
 } from './azure/test-runs.js';
 import { safeScreenshot } from './core/screenshot.js';
 import { readPendingFiles, rewritePending, type PendingFile, type PendingResult } from './live/pending.js';
+import { severalPointsWarning } from './live/session.js';
 
 export interface PublishPendingOptions {
   dir: string;
@@ -58,40 +60,82 @@ function fieldsOf(r: PendingResult) {
   return f;
 }
 
-/** Sube los archivos de pendientes; borra cada uno solo si todo subió y reescribe lo que falte. */
+/** Huella del comentario del run (`[azure-testruns:<huella>]`), para encontrar un run ya creado. */
+function markerOf(runComment: string): string | undefined {
+  return /\[azure-testruns:([^\]]+)\]/.exec(runComment)?.[1];
+}
+
+/** Los archivos de una misma corrida (mismo comentario) comparten un run por plan. */
+const runKey = (runComment: string, planId: number): string => `${planId}|${runComment}`;
+
+interface Processed {
+  path: string;
+  file: PendingFile;
+  runIds: Map<number, number>;
+  kept: PendingResult[];
+  unlinkable: PendingResult[];
+}
+
+/**
+ * Sube los archivos de pendientes; borra cada uno solo si todo subió y reescribe lo que falte.
+ * Los archivos de la misma corrida (p. ej. uno por worker de WebdriverIO) comparten los runs, y los
+ * runs se cierran al final, solo si no les queda nada pendiente en ningún archivo.
+ */
 export async function publishPending(opts: PublishPendingOptions): Promise<PublishPendingSummary> {
   const { client, log } = opts;
   const entries = opts.entries ?? readPendingFiles(opts.dir, log);
   const summary: PublishPendingSummary = { files: entries.length, uploaded: 0, remaining: 0, unclosedRuns: 0, deleted: [] };
   const points = new Map<string, number | null>();
 
-  for (let i = 0; i < entries.length; i++) {
+  // Runs ya conocidos de toda la corrida, aunque los haya creado otro worker u otro archivo.
+  const shared = new Map<string, number>();
+  for (const { file } of entries) {
+    for (const r of file.runs) {
+      const key = runKey(file.runComment, r.planId);
+      if (r.runId !== undefined && !shared.has(key)) shared.set(key, r.runId);
+    }
+  }
+  /** Corrida y plan con algo sin subir en algún archivo: su run no se cierra. */
+  const blocked = new Set<string>();
+  const processed: Processed[] = [];
+  let authFailed = false;
+
+  for (let i = 0; i < entries.length && !authFailed; i++) {
     const { path, file } = entries[i]!;
     const runIds = new Map<number, number>();
     for (const r of file.runs) if (r.runId !== undefined) runIds.set(r.planId, r.runId);
-    const failedPlans = new Set<number>();
     const existingByRun = new Map<number, Map<number, number>>();
     const kept: PendingResult[] = [];
     const unlinkable: PendingResult[] = [...(file.unlinkable ?? [])];
-    let authFailed = false;
 
-    const ensureRun = async (planId: number): Promise<number | undefined> => {
-      const known = runIds.get(planId);
-      if (known !== undefined) return known;
-      const meta = file.runs.find((r) => r.planId === planId);
-      const run = await createRun(client, {
-        name: meta?.name ?? `${file.packageName} · Plan ${planId}`,
-        planId,
-        pointIds: [],
-        comment: file.runComment,
-      });
-      runIds.set(planId, run.id);
-      log(`Plan ${planId}: run ${run.id} creado (${run.webUrl}).`);
-      return run.id;
+    const ensureRun = async (planId: number): Promise<number> => {
+      const key = runKey(file.runComment, planId);
+      let runId = runIds.get(planId) ?? shared.get(key);
+      if (runId === undefined) {
+        // El reporter pudo crear el run sin alcanzar a guardar su id: se busca por la huella del comentario.
+        const marker = markerOf(file.runComment);
+        const found = marker ? await findRunByFingerprint(client, planId, marker) : null;
+        if (found !== null) {
+          runId = found;
+          log(`Plan ${planId}: se reutiliza el run ${found} de la misma corrida.`);
+        } else {
+          const meta = file.runs.find((r) => r.planId === planId);
+          const run = await createRun(client, {
+            name: meta?.name ?? `${file.packageName} · Plan ${planId}`,
+            planId,
+            pointIds: [],
+            comment: file.runComment,
+          });
+          runId = run.id;
+          log(`Plan ${planId}: run ${run.id} creado (${run.webUrl}).`);
+        }
+      }
+      runIds.set(planId, runId);
+      shared.set(key, runId);
+      return runId;
     };
 
-    for (let n = 0; n < file.results.length; n++) {
-      const r = file.results[n]!;
+    for (const r of file.results) {
       if (authFailed) {
         kept.push(r);
         continue;
@@ -99,13 +143,13 @@ export async function publishPending(opts: PublishPendingOptions): Promise<Publi
       const keep: PendingResult = { ...r };
       try {
         const runId = await ensureRun(r.planId);
-        if (runId === undefined) throw new Error('sin run');
 
         const key = `${r.planId}|${r.suiteId}|${r.testCaseId}|${r.configuration ?? ''}`;
         let pointId = points.get(key);
         if (pointId === undefined) {
           const found = await getTestPoints(client, r.planId, r.suiteId, r.testCaseId, r.configuration);
           pointId = found[0]?.id ?? null;
+          if (r.configuration === undefined && found.length > 1) log(severalPointsWarning(r.testCaseId, found));
           points.set(key, pointId);
         }
         if (pointId === null) {
@@ -141,7 +185,13 @@ export async function publishPending(opts: PublishPendingOptions): Promise<Publi
 
         if (r.outcome === 'Failed' && r.screenshot) {
           const shot = safeScreenshot(opts.root, r.screenshot);
-          if (shot) await addResultScreenshot(client, runId, resultId, shot);
+          // El resultado ya está guardado: la captura es de mejor esfuerzo.
+          try {
+            if (shot) await addResultScreenshot(client, runId, resultId, shot);
+          } catch (err) {
+            if (isAuthFailure(err)) throw err;
+            log(`Plan ${r.planId}: no se pudo adjuntar la captura de TC-${r.testCaseId} (${describe(err)}); el resultado sí se subió.`);
+          }
         }
         summary.uploaded++;
       } catch (err) {
@@ -151,34 +201,52 @@ export async function publishPending(opts: PublishPendingOptions): Promise<Publi
         } else {
           log(`Plan ${r.planId}: TC-${r.testCaseId} no se pudo subir (${describe(err)}); queda pendiente.`);
         }
-        failedPlans.add(r.planId);
         kept.push(keep);
-        continue;
       }
     }
+    for (const r of kept) blocked.add(runKey(file.runComment, r.planId));
+    processed.push({ path, file, runIds, kept, unlinkable });
+  }
 
-    // Cierra solo los runs sin nada pendiente; si el cierre falla, el archivo se conserva.
+  // Cierre al final: un run compartido por varios archivos se cierra una sola vez y solo si no le
+  // queda nada en ninguno (tampoco en los archivos que no se procesaron por un 401/403).
+  for (const { file } of entries.slice(processed.length)) {
+    for (const r of file.runs) blocked.add(runKey(file.runComment, r.planId));
+  }
+  const toClose = new Map<number, string>();
+  for (const { file, runIds } of processed) {
+    for (const run of file.runs) {
+      const key = runKey(file.runComment, run.planId);
+      const runId = runIds.get(run.planId);
+      if (runId !== undefined && !blocked.has(key)) toClose.set(runId, key);
+    }
+  }
+  const closed = new Set<number>();
+  if (!authFailed) {
+    for (const [runId, key] of toClose) {
+      try {
+        await completeRun(client, runId, 'Completed');
+        closed.add(runId);
+      } catch (err) {
+        if (isAuthFailure(err)) {
+          authFailed = true;
+          log(PENDING_AUTH_WARNING);
+          break;
+        }
+        log(`Plan ${key.split('|')[0]}: no se pudo cerrar el run ${runId} (${describe(err)}).`);
+      }
+    }
+  }
+
+  const unclosed = new Set<number>();
+  for (const { path, file, runIds, kept, unlinkable } of processed) {
     const runs: PendingFile['runs'] = [];
     for (const run of file.runs) {
       const runId = runIds.get(run.planId);
-      const entry = runId === undefined ? { ...run } : { ...run, runId };
-      if (runId !== undefined && !failedPlans.has(run.planId) && !authFailed) {
-        try {
-          await completeRun(client, runId, 'Completed');
-          continue;
-        } catch (err) {
-          if (isAuthFailure(err)) {
-            authFailed = true;
-            log(PENDING_AUTH_WARNING);
-          } else {
-            log(`Plan ${run.planId}: no se pudo cerrar el run ${runId} (${describe(err)}).`);
-          }
-        }
-      }
-      runs.push(entry);
-      if (!failedPlans.has(run.planId)) summary.unclosedRuns++;
+      if (runId !== undefined && closed.has(runId)) continue;
+      runs.push(runId === undefined ? { ...run } : { ...run, runId });
+      if (runId !== undefined && toClose.has(runId)) unclosed.add(runId);
     }
-
     if (kept.length === 0 && runs.length === 0 && unlinkable.length === 0) {
       rmSync(path, { force: true });
       summary.deleted.push(path);
@@ -189,14 +257,12 @@ export async function publishPending(opts: PublishPendingOptions): Promise<Publi
       rewritePending(path, next);
       summary.remaining += kept.length;
     }
+  }
+  summary.unclosedRuns += unclosed.size;
 
-    if (authFailed) {
-      for (const rest of entries.slice(i + 1)) {
-        summary.remaining += rest.file.results.length;
-        if (rest.file.results.length === 0) summary.unclosedRuns += rest.file.runs.length;
-      }
-      break;
-    }
+  for (const rest of entries.slice(processed.length)) {
+    summary.remaining += rest.file.results.length;
+    if (rest.file.results.length === 0) summary.unclosedRuns += rest.file.runs.length;
   }
   return summary;
 }

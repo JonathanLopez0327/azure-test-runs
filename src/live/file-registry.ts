@@ -12,31 +12,58 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs';
-import type { RunRegistry } from './registry.js';
+import type { RegisteredRun, RunRegistry } from './registry.js';
 
 export const REGISTRY_ENV = 'AZURE_TESTRUNS_REGISTRY';
 
 /** Contenido del archivo: solo ids, nunca credenciales. */
 interface RegistryData {
   runs: Record<string, number>;
-  pending: number[];
+  /** Plan → workers que lo usaron. */
+  touched: Record<string, string[]>;
+  /** Plan → workers que terminaron sin nada pendiente en él. */
+  clean: Record<string, string[]>;
+}
+
+/** Registro vacío, tal como lo crea el servicio. */
+export function emptyRegistryData(): RegistryData {
+  return { runs: {}, touched: {}, clean: {} };
 }
 
 export interface FileRegistryOptions {
   /** Cada cuánto se reintenta tomar el bloqueo. */
   lockRetryMs?: number;
-  /** Tope para tomar el bloqueo; después `getOrCreate`/`markPending` fallan. */
+  /** Tope para tomar el bloqueo; después `getOrCreate` falla. */
   lockTimeoutMs?: number;
   /**
    * Un bloqueo sin renovar por más de esto se considera abandonado (proceso muerto) y se borra.
    * Quien lo tiene lo renueva cada `staleLockMs / 3`.
    */
   staleLockMs?: number;
-  /** Tope para tomar el bloqueo en `markPending`: corre al cerrar el worker, con poco tiempo. */
-  markPendingTimeoutMs?: number;
+  /** Tope para tomar el bloqueo en `markClean`: corre al cerrar el worker, con poco tiempo. */
+  markCleanTimeoutMs?: number;
+  /** Id de este worker en el registro; por defecto `<pid>-<aleatorio>`. */
+  workerId?: string;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Agrega el worker a la lista del plan; `true` si no estaba. */
+function addTo(lists: Record<string, string[]>, key: string, worker: string): boolean {
+  const list = (lists[key] ??= []);
+  if (list.includes(worker)) return false;
+  list.push(worker);
+  return true;
+}
+
+function workerLists(raw: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (typeof raw !== 'object' || raw === null) return out;
+  for (const [planId, list] of Object.entries(raw)) {
+    if (Array.isArray(list)) out[planId] = list.filter((w): w is string => typeof w === 'string');
+  }
+  return out;
+}
 
 /**
  * Registro de runs compartido entre procesos (los workers de WebdriverIO) mediante un archivo JSON.
@@ -48,7 +75,8 @@ export class FileRegistry implements RunRegistry {
   private readonly retryMs: number;
   private readonly timeoutMs: number;
   private readonly staleMs: number;
-  private readonly markPendingTimeoutMs: number;
+  private readonly markCleanTimeoutMs: number;
+  private readonly worker: string;
   /** Runs ya conocidos por este proceso: evita releer el archivo en cada resultado. */
   private readonly known = new Map<number, Promise<number>>();
 
@@ -58,7 +86,8 @@ export class FileRegistry implements RunRegistry {
     this.retryMs = opts.lockRetryMs ?? 50;
     this.timeoutMs = opts.lockTimeoutMs ?? 10_000;
     this.staleMs = opts.staleLockMs ?? 30_000;
-    this.markPendingTimeoutMs = opts.markPendingTimeoutMs ?? 1_000;
+    this.markCleanTimeoutMs = opts.markCleanTimeoutMs ?? 1_000;
+    this.worker = opts.workerId ?? `${process.pid}-${randomUUID().slice(0, 8)}`;
   }
 
   getOrCreate(planId: number, create: () => Promise<number>): Promise<number> {
@@ -66,11 +95,13 @@ export class FileRegistry implements RunRegistry {
     if (existing) return existing;
     const promise = this.withLock(async () => {
       const data = this.read();
-      const stored = data.runs[String(planId)];
-      if (stored !== undefined) return stored;
+      const key = String(planId);
+      let id = data.runs[key];
       // Se crea con el bloqueo tomado: los demás workers esperan y luego leen el id.
-      const id = await create();
-      data.runs[String(planId)] = id;
+      if (id === undefined) id = await create();
+      data.runs[key] = id;
+      // Con el mismo bloqueo se anota que este worker usa el run: el servicio no lo cierra hasta que confirme.
+      addTo(data.touched, key, this.worker);
       this.write(data);
       return id;
     }).catch((err: unknown) => {
@@ -81,34 +112,33 @@ export class FileRegistry implements RunRegistry {
     return promise;
   }
 
-  async list(): Promise<{ planId: number; runId: number; pending: boolean }[]> {
+  async list(): Promise<RegisteredRun[]> {
     const data = this.read();
     return Object.entries(data.runs).map(([planId, runId]) => ({
       planId: Number(planId),
       runId,
-      pending: data.pending.includes(Number(planId)),
+      touchedBy: [...(data.touched[planId] ?? [])],
+      cleanBy: [...(data.clean[planId] ?? [])],
     }));
   }
 
-  async markPending(planId: number): Promise<void> {
+  async markClean(planId: number): Promise<void> {
     await this.withLock(async () => {
       const data = this.read();
-      if (!data.pending.includes(planId)) {
-        data.pending.push(planId);
-        this.write(data);
-      }
-    }, this.markPendingTimeoutMs);
+      if (addTo(data.clean, String(planId), this.worker)) this.write(data);
+    }, this.markCleanTimeoutMs);
   }
 
   private read(): RegistryData {
-    if (!existsSync(this.path)) return { runs: {}, pending: [] };
+    if (!existsSync(this.path)) return emptyRegistryData();
     const raw = JSON.parse(readFileSync(this.path, 'utf8')) as Partial<RegistryData>;
-    const runs: Record<string, number> = {};
+    const data = emptyRegistryData();
     for (const [planId, runId] of Object.entries(raw.runs ?? {})) {
-      if (typeof runId === 'number' && Number.isFinite(runId)) runs[planId] = runId;
+      if (typeof runId === 'number' && Number.isFinite(runId)) data.runs[planId] = runId;
     }
-    const pending = Array.isArray(raw.pending) ? raw.pending.filter((p): p is number => typeof p === 'number') : [];
-    return { runs, pending };
+    data.touched = workerLists(raw.touched);
+    data.clean = workerLists(raw.clean);
+    return data;
   }
 
   /** Escritura atómica: nadie lee un archivo a medio escribir. */

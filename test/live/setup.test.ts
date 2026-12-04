@@ -91,4 +91,37 @@ describe('createLiveSetup', () => {
     expect(run.comment).toMatch(/^\[azure-testruns:live-[^\]]+\] https:\/\/ci\/1$/);
     expect(requests.at(-1)!.url).toContain('test/Runs/5?');
   });
+
+  it('con AZURE_TESTRUNS_STAMP usa esa hora en el comentario del run (sin ella, la hora actual)', async () => {
+    const comments: string[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      if (url.includes('test/runs?')) {
+        comments.push((JSON.parse(init.body as string) as { comment: string }).comment);
+        return new Response(JSON.stringify({ id: 5 }), { status: 200 });
+      }
+      if (url.includes('/TestPoint')) return new Response(JSON.stringify({ value: [{ id: 30 }] }), { status: 200 });
+      if (url.includes('/results?')) return new Response(JSON.stringify({ value: [{ id: 50 }] }), { status: 200 });
+      return new Response('{}', { status: 200 });
+    }) as unknown as typeof fetch;
+    const run = async (env: NodeJS.ProcessEnv) => {
+      const session = createLiveSetup({
+        cwd: dir(validConfig),
+        env: { AZURE_TESTRUNS: 'on', AZURE_DEVOPS_PAT: SECRET, ...env },
+        packageName: 'pkg',
+        log: () => undefined,
+        fetchImpl,
+        now: () => new Date('2026-12-04T15:00:00.000Z'),
+      });
+      session!.onTestEnd({ title: 't', tags: ['@plan-1', '@suite-2', '@TC-3'], status: 'passed', start: 0, stop: 1, failedSteps: [] });
+      await session!.finish();
+    };
+    await run({ AZURE_TESTRUNS_STAMP: '2026-12-04T10:00:00.000Z' });
+    await run({});
+    await run({ AZURE_TESTRUNS_STAMP: 'no-es-fecha' });
+    expect(comments).toEqual([
+      '[azure-testruns:live-2026-12-04T10:00:00.000Z]',
+      '[azure-testruns:live-2026-12-04T15:00:00.000Z]',
+      '[azure-testruns:live-2026-12-04T15:00:00.000Z]',
+    ]);
+  });
 });
