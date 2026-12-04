@@ -20,6 +20,12 @@ function fakeClient(responses: unknown[] = []): { client: AzureClient; calls: Ca
   const queue = [...responses];
   const client: AzureClient = {
     baseUrl: 'https://dev.azure.com/org/proj',
+    requestWithHeaders: async <T>(method: string, path: string, opts?: RequestOptions) => {
+      calls.push({ method, path, opts });
+      const next = queue.shift() as { __headers?: Record<string, string> } & Record<string, unknown>;
+      const { __headers, ...body } = next ?? {};
+      return { body: (next === undefined ? undefined : __headers ? body : next) as T, headers: new Headers(__headers) };
+    },
     request: async <T>(method: string, path: string, opts?: RequestOptions) => {
       calls.push({ method, path, opts });
       return queue.shift() as T;
@@ -100,6 +106,11 @@ describe('createTestCase', () => {
     expect(map['/fields/Microsoft.VSTS.TCM.LocalDataSource']).toBe('<p/>');
   });
 
+  it('falla si Azure no devuelve el id', async () => {
+    const { client } = fakeClient([{}]);
+    await expect(createTestCase(client, base)).rejects.toThrow('Azure DevOps no devolvió el id del caso creado.');
+  });
+
   it('sin areaPath ni parametersXml no manda esos campos', async () => {
     const { client, calls } = fakeClient([{ id: 1 }]);
     await createTestCase(client, base);
@@ -113,12 +124,21 @@ describe('createTestCase', () => {
 describe('findCaseByTitle', () => {
   it('sigue la paginación y encuentra el título en la segunda página', async () => {
     const { client, calls } = fakeClient([
-      { value: [{ workItem: { id: 1, name: 'Otro' } }], continuationToken: 'tok' },
+      { value: [{ workItem: { id: 1, name: 'Otro' } }], __headers: { 'x-ms-continuationtoken': 'tok' } },
       { value: [{ workItem: { id: 2, name: 'Buscado' } }] },
     ]);
     expect(await findCaseByTitle(client, 5, 6, 'Buscado')).toBe(2);
     expect(calls[0]!.path).toBe('testplan/Plans/5/Suites/6/TestCase');
     expect(calls[1]!.opts?.query?.continuationToken).toBe('tok');
+  });
+
+  it('acepta el token en el cuerpo', async () => {
+    const { client, calls } = fakeClient([
+      { value: [], continuationToken: 'b' },
+      { value: [{ workItem: { id: 3, name: 'Z' } }] },
+    ]);
+    expect(await findCaseByTitle(client, 5, 6, 'Z')).toBe(3);
+    expect(calls[1]!.opts?.query?.continuationToken).toBe('b');
   });
 
   it('devuelve null si no existe', async () => {

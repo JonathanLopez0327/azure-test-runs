@@ -25,6 +25,12 @@ function fakeClient(responses: unknown[] = []): { client: AzureClient; calls: Ca
   const queue = [...responses];
   const client: AzureClient = {
     baseUrl: 'https://dev.azure.com/org/proj',
+    requestWithHeaders: async <T>(method: string, path: string, opts?: RequestOptions) => {
+      calls.push({ method, path, opts });
+      const next = queue.shift() as { __headers?: Record<string, string> } & Record<string, unknown>;
+      const { __headers, ...body } = next ?? {};
+      return { body: (next === undefined ? undefined : __headers ? body : next) as T, headers: new Headers(__headers) };
+    },
     request: async <T>(method: string, path: string, opts?: RequestOptions) => {
       calls.push({ method, path, opts });
       return queue.shift() as T;

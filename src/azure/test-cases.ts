@@ -73,9 +73,9 @@ interface SuiteCasePage {
 }
 
 /**
- * Busca un caso por título exacto dentro de la suite. Supuesto: AzureClient solo
- * devuelve el cuerpo, así que el token de paginación se lee del campo
- * `continuationToken` del cuerpo y se reenvía como query `continuationToken`.
+ * Busca un caso por título exacto dentro de la suite. Azure DevOps entrega el token
+ * de paginación en el encabezado `x-ms-continuationtoken`; si no viene, se usa el
+ * campo `continuationToken` del cuerpo. Se reenvía como query `continuationToken`.
  */
 export async function findCaseByTitle(
   client: AzureClient,
@@ -85,14 +85,14 @@ export async function findCaseByTitle(
 ): Promise<number | null> {
   let token: string | undefined;
   do {
-    const page: SuiteCasePage = await client.request<SuiteCasePage>(
+    const { body: page, headers } = await client.requestWithHeaders<SuiteCasePage>(
       'GET',
       `testplan/Plans/${planId}/Suites/${suiteId}/TestCase`,
       token ? { query: { continuationToken: token } } : undefined,
     );
     const found = (page.value ?? []).find((entry) => entry.workItem.name === title);
     if (found) return found.workItem.id;
-    token = page.continuationToken || undefined;
+    token = headers.get('x-ms-continuationtoken') || page.continuationToken || undefined;
   } while (token);
   return null;
 }
@@ -113,6 +113,7 @@ export async function createTestCase(client: AzureClient, input: CreateTestCaseI
     body,
     contentType: 'application/json-patch+json',
   });
+  if (typeof created?.id !== 'number') throw new Error('Azure DevOps no devolvió el id del caso creado.');
   return created.id;
 }
 

@@ -21,6 +21,7 @@ export interface RequestOptions {
 
 export interface AzureClient {
   request<T>(method: string, path: string, opts?: RequestOptions): Promise<T>;
+  requestWithHeaders<T>(method: string, path: string, opts?: RequestOptions): Promise<{ body: T; headers: Headers }>;
   baseUrl: string;
 }
 
@@ -46,7 +47,11 @@ export function createClient(cfg: ClientConfig): AzureClient {
   const baseUrl = `https://dev.azure.com/${cfg.organization}/${cfg.project}`;
   const authorization = 'Basic ' + Buffer.from(`:${cfg.pat}`).toString('base64');
 
-  async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
+  async function requestWithHeaders<T>(
+    method: string,
+    path: string,
+    opts: RequestOptions = {},
+  ): Promise<{ body: T; headers: Headers }> {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(opts.query ?? {})) params.set(key, String(value));
     if (!params.has('api-version')) params.set('api-version', API_VERSION);
@@ -68,9 +73,9 @@ export function createClient(cfg: ClientConfig): AzureClient {
             `Azure DevOps no devolvió JSON (status ${response.status}): el PAT puede ser inválido o no tener permisos.`,
           );
         if (response.status === 203) throw notJson();
-        if (!text) return undefined as T;
+        if (!text) return { body: undefined as T, headers: response.headers };
         try {
-          return JSON.parse(text) as T;
+          return { body: JSON.parse(text) as T, headers: response.headers };
         } catch {
           throw notJson();
         }
@@ -84,5 +89,9 @@ export function createClient(cfg: ClientConfig): AzureClient {
     }
   }
 
-  return { request, baseUrl };
+  async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
+    return (await requestWithHeaders<T>(method, path, opts)).body;
+  }
+
+  return { request, requestWithHeaders, baseUrl };
 }

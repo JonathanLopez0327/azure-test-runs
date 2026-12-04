@@ -8,6 +8,14 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
 }
 
 describe('createClient', () => {
+  it('requestWithHeaders devuelve cuerpo y encabezados', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(json(200, { v: 1 }, { 'x-ms-continuationtoken': 'abc' }));
+    const client = createClient({ ...base, fetchImpl });
+    const result = await client.requestWithHeaders('GET', 'x');
+    expect(result.body).toEqual({ v: 1 });
+    expect(result.headers.get('x-ms-continuationtoken')).toBe('abc');
+  });
+
   it('arma la URL, la autenticación y api-version', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(json(200, { ok: true }));
     const client = createClient({ ...base, fetchImpl });
