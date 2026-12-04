@@ -1,0 +1,324 @@
+import { describe, expect, it } from 'vitest';
+import { AzureError, type AzureClient } from '../../src/azure/client.js';
+import { MemoryRegistry } from '../../src/live/registry.js';
+import { LiveSession, type LiveSessionOptions, type LiveTestEvent, type PendingData } from '../../src/live/session.js';
+
+interface Call {
+  method: string;
+  path: string;
+  body?: unknown;
+  query?: Record<string, unknown>;
+}
+
+type Handler = (call: Call, index: number) => unknown;
+
+/** Cliente simulado con estado: runs, resultados y llamadas registradas. */
+function fakeClient(override?: (call: Call, index: number) => 'default' | Promise<unknown> | Error) {
+  const calls: Call[] = [];
+  const runState = new Map<number, string>();
+  let nextRun = 100;
+  let nextResult = 1000;
+  const handle: Handler = (call) => {
+    const { method, path, query, body } = call;
+    if (method === 'POST' && path === 'test/runs') {
+      const id = nextRun++;
+      runState.set(id, 'InProgress');
+      return { id };
+    }
+    if (method === 'GET' && path.includes('/TestPoint')) {
+      const tc = Number(query?.testCaseId);
+      if (tc === 999) return { value: [] };
+      return { value: [{ id: tc * 10, configuration: { name: 'Android' } }] };
+    }
+    if (method === 'POST' && /^test\/Runs\/\d+\/results$/.test(path)) {
+      return { value: (body as unknown[]).map(() => ({ id: nextResult++ })) };
+    }
+    if (method === 'PATCH' && /^test\/Runs\/\d+$/.test(path)) {
+      runState.set(Number(path.split('/')[2]), (body as { state: string }).state);
+      return {};
+    }
+    return {};
+  };
+  const client: AzureClient = {
+    baseUrl: 'https://dev.azure.com/o/p',
+    async requestWithHeaders() {
+      throw new Error('no usado');
+    },
+    async request<T>(method: string, path: string, o: { body?: unknown; query?: Record<string, unknown> } = {}) {
+      const call: Call = { method, path, body: o.body, query: o.query };
+      const index = calls.length;
+      calls.push(call);
+      const res = override?.(call, index) ?? 'default';
+      if (res instanceof Error) throw res;
+      if (res !== 'default') return (await res) as T;
+      return handle(call, index) as T;
+    },
+  };
+  return { client, calls, runState };
+}
+
+function event(tags: string[], status = 'passed', title = 'Escenario'): LiveTestEvent {
+  return { title, tags, status, start: 1000, stop: 3000, failedSteps: [] };
+}
+
+const tagsFor = (plan: number, suite: number, tc: number): string[] => [`@plan-${plan}`, `@suite-${suite}`, `@TC-${tc}`];
+
+function makeSession(client: AzureClient | null, extra: Partial<LiveSessionOptions> = {}) {
+  const lines: string[] = [];
+  const written: PendingData[] = [];
+  const session = new LiveSession({
+    client,
+    registry: new MemoryRegistry(),
+    runName: (planId) => `pkg · Plan ${planId} · 2026-12-04 10:00`,
+    runComment: '[azure-testruns:live-x]',
+    pendingDir: '/tmp/no-se-usa',
+    closeRuns: true,
+    log: (l) => lines.push(l),
+    writePending: (data) => {
+      written.push(data);
+      return undefined;
+    },
+    ...extra,
+  });
+  return { session, lines, written };
+}
+
+const isCompleteRun = (c: Call): boolean => c.method === 'PATCH' && /^test\/Runs\/\d+$/.test(c.path);
+
+describe('LiveSession', () => {
+  it('crea un run por plan, agrega cada resultado y cierra los runs', async () => {
+    const { client, calls, runState } = fakeClient();
+    const { session } = makeSession(client);
+    session.onTestEnd(event(tagsFor(1, 11, 101)));
+    session.onTestEnd(event(tagsFor(2, 21, 201), 'failed'));
+    session.onTestEnd(event(tagsFor(1, 11, 102)));
+    const summary = await session.finish();
+
+    expect(calls.filter((c) => c.method === 'POST' && c.path === 'test/runs')).toHaveLength(2);
+    const created = calls.filter((c) => c.method === 'POST' && c.path === 'test/runs');
+    expect(created[0]!.body).not.toHaveProperty('pointIds');
+    expect(created[0]!.body).toMatchObject({ name: 'pkg · Plan 1 · 2026-12-04 10:00', comment: '[azure-testruns:live-x]' });
+    expect(calls.filter((c) => c.method === 'POST' && /results$/.test(c.path))).toHaveLength(3);
+    expect([...runState.values()]).toEqual(['Completed', 'Completed']);
+    expect(summary.runs).toEqual([
+      { planId: 1, runId: 100, url: 'https://dev.azure.com/o/p/_testManagement/runs?_a=runCharts&runId=100', uploaded: 2 },
+      { planId: 2, runId: 101, url: 'https://dev.azure.com/o/p/_testManagement/runs?_a=runCharts&runId=101', uploaded: 1 },
+    ]);
+    expect(summary.pendingCount).toBe(0);
+    expect(summary.authFailure).toBe(false);
+  });
+
+  it('dos pruebas del mismo caso: agrega y luego actualiza con Failed y dos líneas', async () => {
+    const { client, calls } = fakeClient();
+    const { session } = makeSession(client);
+    session.onTestEnd(event(tagsFor(1, 11, 101), 'passed', 'Fila 1'));
+    await new Promise((r) => setTimeout(r, 10));
+    session.onTestEnd({ ...event(tagsFor(1, 11, 101), 'failed', 'Fila 2'), errorMessage: 'boom' });
+    const summary = await session.finish();
+
+    const adds = calls.filter((c) => c.method === 'POST' && /results$/.test(c.path));
+    const updates = calls.filter((c) => c.method === 'PATCH' && /results$/.test(c.path));
+    expect(adds).toHaveLength(1);
+    expect(adds[0]!.body).toEqual([
+      expect.objectContaining({ testPoint: { id: '1010' }, testCase: { id: '101' }, outcome: 'Passed', testCaseTitle: 'Fila 1' }),
+    ]);
+    expect(updates).toHaveLength(1);
+    const update = (updates[0]!.body as Record<string, unknown>[])[0]!;
+    expect(update).toMatchObject({ id: 1000, outcome: 'Failed', errorMessage: 'boom' });
+    expect(update.comment).toBe('Passed · Fila 1\nFailed · Fila 2');
+    expect(summary.runs[0]!.uploaded).toBe(1);
+  });
+
+  it('reutiliza el point en caché por suite, caso y configuración', async () => {
+    const { client, calls } = fakeClient();
+    const { session } = makeSession(client);
+    session.onTestEnd({ ...event(tagsFor(1, 11, 101)), configuration: 'Android' });
+    session.onTestEnd({ ...event(tagsFor(1, 11, 101)), configuration: 'Android' });
+    await session.finish();
+    const points = calls.filter((c) => c.path.includes('/TestPoint'));
+    expect(points).toHaveLength(1);
+  });
+
+  it('trunca los textos antes de enviarlos', async () => {
+    const { client, calls } = fakeClient();
+    const { session } = makeSession(client);
+    session.onTestEnd({ ...event(tagsFor(1, 11, 101), 'failed'), errorMessage: 'e'.repeat(5000), stackTrace: 's'.repeat(3000) });
+    await session.finish();
+    const body = (calls.find((c) => c.method === 'POST' && /results$/.test(c.path))!.body as Record<string, string>[])[0]!;
+    expect(body.errorMessage).toHaveLength(4000);
+    expect(body.stackTrace).toHaveLength(1000);
+  });
+
+  it('evento sin vínculo: queda en unlinked y no llama a Azure', async () => {
+    const { client, calls } = fakeClient();
+    const { session } = makeSession(client);
+    session.onTestEnd(event(['@api', '@plan-1'], 'passed', 'Prueba de API'));
+    const summary = await session.finish();
+    expect(summary.unlinked).toEqual(['Prueba de API']);
+    expect(calls).toHaveLength(0);
+    expect(summary.pendingCount).toBe(0);
+  });
+
+  it('caso sin point: error de vínculo con el mensaje de v1, sin pendientes', async () => {
+    const { client } = fakeClient();
+    const { session } = makeSession(client);
+    session.onTestEnd(event(tagsFor(1, 11, 999)));
+    session.onTestEnd({ ...event(tagsFor(1, 11, 999)), configuration: 'iOS' });
+    const summary = await session.finish();
+    expect(summary.linkErrors).toEqual([
+      'TC-999 no está en la suite 11',
+      'TC-999 no tiene punto con la configuración "iOS" en la suite 11',
+    ]);
+    expect(summary.pendingCount).toBe(0);
+  });
+
+  it('todo responde 503: finish resuelve, todo queda pendiente y no se cierra ningún run', async () => {
+    const { client, calls } = fakeClient(() => new AzureError(503, 'no disponible'));
+    const { session, written } = makeSession(client);
+    expect(() => {
+      session.onTestEnd(event(tagsFor(1, 11, 101)));
+      session.onTestEnd(event(tagsFor(1, 11, 102), 'failed'));
+      session.onTestEnd(event(tagsFor(2, 21, 201)));
+    }).not.toThrow();
+    const summary = await session.finish();
+    expect(summary.pendingCount).toBe(3);
+    expect(summary.authFailure).toBe(false);
+    expect(calls.some(isCompleteRun)).toBe(false);
+    expect(written).toHaveLength(1);
+    expect(written[0]!.results).toHaveLength(3);
+    expect(written[0]!.results[0]).toMatchObject({ planId: 1, suiteId: 11, testCaseId: 101, outcome: 'Passed', durationInMs: 2000 });
+    expect(written[0]!.runComment).toBe('[azure-testruns:live-x]');
+  });
+
+  it('no reintenta un evento más de 3 veces', async () => {
+    const { client, calls } = fakeClient((c) => (c.method === 'POST' && /results$/.test(c.path) ? new AzureError(500, 'x') : 'default'));
+    const { session } = makeSession(client);
+    for (let i = 0; i < 5; i++) {
+      session.onTestEnd(event(tagsFor(1, 11, 101 + i)));
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const summary = await session.finish();
+    const addsFor101 = calls.filter(
+      (c) => c.method === 'POST' && /results$/.test(c.path) && JSON.stringify(c.body).includes('"testCase":{"id":"101"}'),
+    );
+    expect(addsFor101).toHaveLength(3);
+    expect(summary.pendingCount).toBe(5);
+  });
+
+  it('un 503 transitorio se reintenta en el siguiente evento y sube', async () => {
+    let failed = false;
+    const { client } = fakeClient((c) => {
+      if (!failed && c.method === 'POST' && /results$/.test(c.path)) {
+        failed = true;
+        return new AzureError(503, 'x');
+      }
+      return 'default';
+    });
+    const { session } = makeSession(client);
+    session.onTestEnd(event(tagsFor(1, 11, 101)));
+    await new Promise((r) => setTimeout(r, 5));
+    session.onTestEnd(event(tagsFor(1, 11, 102)));
+    const summary = await session.finish();
+    expect(summary.pendingCount).toBe(0);
+    expect(summary.runs[0]!.uploaded).toBe(2);
+  });
+
+  it('401 tras dos subidas: corte, un aviso, ninguna llamada más, run InProgress', async () => {
+    const { client, calls, runState } = fakeClient((_c, i) => (i >= 5 ? new AzureError(401, 'no autorizado') : 'default'));
+    const { session, lines, written } = makeSession(client);
+    session.onTestEnd(event(tagsFor(1, 11, 101)));
+    session.onTestEnd(event(tagsFor(1, 11, 102)));
+    session.onTestEnd(event(tagsFor(1, 11, 103)));
+    session.onTestEnd(event(tagsFor(1, 11, 104)));
+    await new Promise((r) => setTimeout(r, 10));
+    session.onTestEnd(event(tagsFor(1, 11, 105)));
+    const summary = await session.finish();
+
+    expect(summary.authFailure).toBe(true);
+    expect(calls).toHaveLength(6);
+    const warnings = lines.filter((l) => l.includes('rechazó el PAT'));
+    expect(warnings).toHaveLength(1);
+    expect(summary.pendingCount).toBe(3);
+    expect(runState.get(100)).toBe('InProgress');
+    expect(written[0]!.runs).toEqual([{ planId: 1, runId: 100, name: 'pkg · Plan 1 · 2026-12-04 10:00' }]);
+    expect(summary.runs[0]).toMatchObject({ planId: 1, runId: 100, uploaded: 2 });
+  });
+
+  it('marca el plan como pendiente en el registro', async () => {
+    const { client } = fakeClient((_c, i) => (i >= 3 ? new AzureError(403, 'x') : 'default'));
+    const registry = new MemoryRegistry();
+    const { session } = makeSession(client, { registry });
+    session.onTestEnd(event(tagsFor(1, 11, 101)));
+    session.onTestEnd(event(tagsFor(1, 11, 102)));
+    await session.finish();
+    expect(await registry.list()).toEqual([{ planId: 1, runId: 100, pending: true }]);
+  });
+
+  it('closeRuns false: no cierra los runs', async () => {
+    const { client, calls } = fakeClient();
+    const { session } = makeSession(client, { closeRuns: false });
+    session.onTestEnd(event(tagsFor(1, 11, 101)));
+    await session.finish();
+    expect(calls.some(isCompleteRun)).toBe(false);
+  });
+
+  it('cliente que nunca responde: finish respeta finishTimeoutMs y deja todo pendiente', async () => {
+    const { client } = fakeClient(() => new Promise(() => undefined));
+    const { session } = makeSession(client, { finishTimeoutMs: 50 });
+    session.onTestEnd(event(tagsFor(1, 11, 101)));
+    session.onTestEnd(event(tagsFor(1, 11, 102)));
+    const t0 = Date.now();
+    const summary = await session.finish();
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(summary.pendingCount).toBe(2);
+  });
+
+  it('sin cliente: todo a pendientes sin llamadas', async () => {
+    const { session, written } = makeSession(null);
+    session.onTestEnd(event(tagsFor(1, 11, 101)));
+    const summary = await session.finish();
+    expect(summary.pendingCount).toBe(1);
+    expect(summary.runs).toEqual([]);
+    expect(written[0]!.runs).toEqual([{ planId: 1, name: 'pkg · Plan 1 · 2026-12-04 10:00' }]);
+  });
+
+  it('sube la captura solo si el resultado es Failed', async () => {
+    const { client, calls } = fakeClient();
+    const { session } = makeSession(client);
+    session.onTestEnd({ ...event(tagsFor(1, 11, 101), 'passed'), screenshot: '/no/existe/ok.png' });
+    session.onTestEnd({ ...event(tagsFor(1, 11, 102), 'failed'), screenshot: import.meta.filename });
+    await session.finish();
+    const attachments = calls.filter((c) => c.path.endsWith('/attachments'));
+    expect(attachments).toHaveLength(1);
+    expect(attachments[0]!.path).toBe('test/Runs/100/Results/1001/attachments');
+  });
+
+  it('onTestEnd nunca lanza, ni con un evento malformado', async () => {
+    const { client } = fakeClient();
+    const { session } = makeSession(client);
+    expect(() => session.onTestEnd(undefined as unknown as LiveTestEvent)).not.toThrow();
+    expect(() => session.onTestEnd({ title: 'x' } as unknown as LiveTestEvent)).not.toThrow();
+    await expect(session.finish()).resolves.toBeDefined();
+  });
+});
+
+describe('MemoryRegistry', () => {
+  it('crea una sola vez por plan aunque se pida en paralelo', async () => {
+    const registry = new MemoryRegistry();
+    let n = 0;
+    const create = async (): Promise<number> => {
+      n++;
+      await new Promise((r) => setTimeout(r, 5));
+      return 7;
+    };
+    const [a, b] = await Promise.all([registry.getOrCreate(1, create), registry.getOrCreate(1, create)]);
+    expect([a, b, n]).toEqual([7, 7, 1]);
+  });
+
+  it('si la creación falla, el siguiente intento vuelve a crear', async () => {
+    const registry = new MemoryRegistry();
+    await expect(registry.getOrCreate(1, () => Promise.reject(new Error('x')))).rejects.toThrow('x');
+    await expect(registry.getOrCreate(1, () => Promise.resolve(9))).resolves.toBe(9);
+    expect(await registry.list()).toEqual([{ planId: 1, runId: 9, pending: false }]);
+  });
+});
