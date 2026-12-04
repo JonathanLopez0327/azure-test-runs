@@ -101,4 +101,16 @@ describe('createClient', () => {
     expect(error).toBeInstanceOf(AzureError);
     expect((error as AzureError).status).toBe(203);
   });
+
+  it('POST no reintenta ante 5xx, pero sí ante 429', async () => {
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    const f500 = vi.fn().mockResolvedValue(json(503, 'caído'));
+    await expect(createClient({ ...base, fetchImpl: f500, sleep }).request('POST', 'x', { body: {} })).rejects.toMatchObject({ status: 503 });
+    expect(f500).toHaveBeenCalledTimes(1);
+    const f429 = vi
+      .fn()
+      .mockResolvedValueOnce(json(429, 'lento'))
+      .mockResolvedValueOnce(json(200, { v: 1 }));
+    await expect(createClient({ ...base, fetchImpl: f429, sleep }).request('POST', 'x', { body: {} })).resolves.toEqual({ v: 1 });
+  });
 });

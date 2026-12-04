@@ -200,4 +200,36 @@ describe('publish', () => {
       expect(calls.some((c) => c.method === 'GET' && c.path === 'test/runs')).toBe(false);
     });
   });
+
+  it('con --configuration el error de vínculo nombra la configuración', async () => {
+    const { client } = fakeClient({ missingCases: [4] });
+    const s = await publish(options(client, { configuration: 'Android' }));
+    expect(s.linkErrors).toEqual(['TC-4 no tiene punto con la configuración "Android" en la suite 2']);
+  });
+
+  it('trunca stackTrace, errorMessage y comment antes del PATCH y agrega los pasos fallidos', async () => {
+    const d = mkdtempSync(join(tmpdir(), 'publish-long-'));
+    writeFileSync(
+      join(d, 'x-result.json'),
+      JSON.stringify({
+        uuid: 'x',
+        name: 'Largo',
+        historyId: 'hx',
+        status: 'failed',
+        labels: ['plan-1', 'suite-2', 'TC-3'].map((value) => ({ name: 'tag', value })),
+        statusDetails: { message: 'm'.repeat(5000), trace: 't'.repeat(5000) },
+        steps: [{ name: 'Paso roto', status: 'failed' }],
+        start: 1,
+        stop: 2,
+      }),
+    );
+    const { client, calls } = fakeClient();
+    await publish(options(client, { dirs: [d] }));
+    const patch = calls.find((c) => c.method === 'PATCH' && /results$/.test(c.path))!;
+    const [u] = patch.body as { stackTrace: string; errorMessage: string; comment: string }[];
+    expect(u!.stackTrace).toHaveLength(1000);
+    expect(u!.stackTrace.endsWith('…')).toBe(true);
+    expect(u!.errorMessage).toHaveLength(4000);
+    expect(u!.comment).toBe('Pasos fallidos: Paso roto');
+  });
 });

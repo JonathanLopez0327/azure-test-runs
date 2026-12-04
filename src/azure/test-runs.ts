@@ -5,6 +5,8 @@ import type { Outcome } from '../links.js';
 import type { AzureClient } from './client.js';
 
 const BATCH_SIZE = 100;
+const RUNS_PAGE_SIZE = 100;
+const RESULTS_PAGE_SIZE = 1000;
 
 export interface ResultUpdate {
   id: number;
@@ -41,12 +43,16 @@ export async function getTestPoints(
 }
 
 export async function findRunByFingerprint(client: AzureClient, planId: number, fp: string): Promise<number | null> {
-  const res = await client.request<{ value: { id: number; state?: string; comment?: string }[] }>('GET', 'test/runs', {
-    query: { planId, automated: true, includeRunDetails: true, $top: 100 },
-  });
   const marker = `[azure-testruns:${fp}]`;
-  const run = res.value.find((r) => r.state !== 'Aborted' && (r.comment ?? '').includes(marker));
-  return run ? run.id : null;
+  // Runs-List devuelve los ids en orden ascendente: se recorren todas las páginas.
+  for (let skip = 0; ; skip += RUNS_PAGE_SIZE) {
+    const res = await client.request<{ value: { id: number; state?: string; comment?: string }[] }>('GET', 'test/runs', {
+      query: { planId, automated: true, includeRunDetails: true, $top: RUNS_PAGE_SIZE, $skip: skip },
+    });
+    const run = res.value.find((r) => r.state !== 'Aborted' && (r.comment ?? '').includes(marker));
+    if (run) return run.id;
+    if (res.value.length < RUNS_PAGE_SIZE) return null;
+  }
 }
 
 export async function createRun(
@@ -67,11 +73,16 @@ export async function createRun(
 }
 
 export async function listRunResults(client: AzureClient, runId: number): Promise<{ id: number; pointId: number }[]> {
-  const res = await client.request<{ value: { id: number; testPoint: { id: string | number } }[] }>(
-    'GET',
-    `test/Runs/${runId}/results`,
-  );
-  return res.value.map((r) => ({ id: r.id, pointId: Number(r.testPoint.id) }));
+  const out: { id: number; pointId: number }[] = [];
+  for (let skip = 0; ; skip += RESULTS_PAGE_SIZE) {
+    const res = await client.request<{ value: { id: number; testPoint: { id: string | number } }[] }>(
+      'GET',
+      `test/Runs/${runId}/results`,
+      { query: { $top: RESULTS_PAGE_SIZE, $skip: skip } },
+    );
+    for (const r of res.value) out.push({ id: r.id, pointId: Number(r.testPoint.id) });
+    if (res.value.length < RESULTS_PAGE_SIZE) return out;
+  }
 }
 
 export async function updateResults(client: AzureClient, runId: number, updates: ResultUpdate[]): Promise<void> {

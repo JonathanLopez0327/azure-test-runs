@@ -51,4 +51,19 @@ describe('fingerprint', () => {
     expect(fingerprint([a, b], 'cfg')).not.toBe(fingerprint([a, b], 'otra'));
     expect(fingerprint([a, b], 'cfg')).toMatch(/^[0-9a-f]{16}$/);
   });
+
+describe('pasos fallidos', () => {
+  it('un fallo único lleva los pasos fallidos en el comentario', () => {
+    const { cases } = combineByCase([mk({ outcome: 'Failed', failedSteps: ['Cuando pulso', 'Entonces veo'] })]);
+    expect(cases[0]!.failedSteps).toEqual(['Cuando pulso', 'Entonces veo']);
+    expect(cases[0]!.comment).toBe('Pasos fallidos: Cuando pulso; Entonces veo');
+  });
+  it('con varios resultados se suman las líneas por resultado y los pasos fallidos', () => {
+    const { cases } = combineByCase([
+      mk({ uuid: 'a', name: 'Uno' }),
+      mk({ uuid: 'b', name: 'Dos', outcome: 'Failed', failedSteps: ['Paso X'] }),
+    ]);
+    expect(cases[0]!.comment).toBe('Passed · Uno\nFailed · Dos\nPasos fallidos: Paso X');
+  });
+});
 });

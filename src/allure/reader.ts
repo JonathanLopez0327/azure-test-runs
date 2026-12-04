@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { normalizeTag, type Outcome } from '../links.js';
 
@@ -116,12 +116,21 @@ function normalize(raw: RawResult, dir: string): NormalizedResult | null {
 }
 
 /** Lee los `*-result.json` de los directorios; por `historyId` repetido gana el de mayor `stop`. */
-export function readAllureResults(dirs: string[]): NormalizedResult[] {
+export function readAllureResults(dirs: string[], warn: (msg: string) => void = () => undefined): NormalizedResult[] {
   const byHistory = new Map<string, NormalizedResult>();
   for (const dir of dirs) {
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+      throw new Error(`No existe la carpeta de resultados de Allure: ${dir}`);
+    }
     for (const file of readdirSync(dir).sort()) {
       if (!file.endsWith('-result.json')) continue;
-      const raw = JSON.parse(readFileSync(join(dir, file), 'utf8')) as RawResult;
+      let raw: RawResult;
+      try {
+        raw = JSON.parse(readFileSync(join(dir, file), 'utf8')) as RawResult;
+      } catch {
+        warn(`Archivo de resultado inválido (se omite): ${join(dir, file)}`);
+        continue;
+      }
       const result = normalize(raw, dir);
       if (!result) continue;
       const previous = byHistory.get(result.historyId);

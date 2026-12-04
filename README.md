@@ -158,7 +158,6 @@ Si el pipeline define `BUILD_BUILDID`, el run se asocia a ese build; si define `
 
 - Si dos escenarios de una misma suite tienen el mismo título, comparten un solo Test Case.
 - Los escenarios marcados `@skip` también se crean como Test Case.
-- La búsqueda de un run ya publicado (idempotencia) solo revisa los últimos 100 runs del plan.
 
 ## Desarrollo
 

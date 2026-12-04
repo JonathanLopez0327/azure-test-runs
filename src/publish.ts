@@ -31,6 +31,14 @@ export interface PublishSummary {
   linkErrors: string[];
 }
 
+const MAX_COMMENT = 1000;
+const MAX_STACK = 1000;
+const MAX_ERROR = 4000;
+
+function truncate(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
 const pad = (n: number): string => String(n).padStart(2, '0');
 
 function localStamp(d: Date): string {
@@ -45,9 +53,9 @@ function toUpdate(c: CaseResult, resultId: number): ResultUpdate & { id: number 
     completedDate: new Date(c.stop).toISOString(),
     durationInMs: c.stop - c.start,
   };
-  if (c.errorMessage) update.errorMessage = c.errorMessage;
-  if (c.stackTrace) update.stackTrace = c.stackTrace;
-  if (c.comment) update.comment = c.comment;
+  if (c.errorMessage) update.errorMessage = truncate(c.errorMessage, MAX_ERROR);
+  if (c.stackTrace) update.stackTrace = truncate(c.stackTrace, MAX_STACK);
+  if (c.comment) update.comment = truncate(c.comment, MAX_COMMENT);
   return update;
 }
 
@@ -55,7 +63,7 @@ function toUpdate(c: CaseResult, resultId: number): ResultUpdate & { id: number 
 export async function publish(opts: PublishOptions): Promise<PublishSummary> {
   const { client, log } = opts;
   const configuration = opts.configuration ?? 'default';
-  const all = readAllureResults(opts.dirs);
+  const all = readAllureResults(opts.dirs, log);
   const { cases, unlinked } = combineByCase(all);
   const summary: PublishSummary = { runs: [], unlinked: unlinked.map((r) => r.name), linkErrors: [] };
   const byUuid = new Map<string, NormalizedResult>(all.map((r) => [r.uuid, r]));
@@ -84,7 +92,9 @@ export async function publish(opts: PublishOptions): Promise<PublishSummary> {
       const points = await getTestPoints(client, planId, c.link.suiteId, c.link.testCaseId, opts.configuration);
       const point = points[0];
       if (!point) {
-        const msg = `TC-${c.link.testCaseId} no está en la suite ${c.link.suiteId}`;
+        const msg = opts.configuration
+          ? `TC-${c.link.testCaseId} no tiene punto con la configuración "${opts.configuration}" en la suite ${c.link.suiteId}`
+          : `TC-${c.link.testCaseId} no está en la suite ${c.link.suiteId}`;
         summary.linkErrors.push(msg);
         log(`Plan ${planId}: ${msg}`);
         continue;

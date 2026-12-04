@@ -14,7 +14,7 @@ interface Call {
   opts?: RequestOptions;
 }
 
-function fakeClient(opts: { existing?: { id: number; name: string }[]; failOnCreate?: number } = {}) {
+function fakeClient(opts: { existing?: { id: number; name: string }[]; failOnCreate?: number; failOnSuite?: boolean } = {}) {
   const calls: Call[] = [];
   let nextId = 100;
   let creates = 0;
@@ -22,6 +22,7 @@ function fakeClient(opts: { existing?: { id: number; name: string }[]; failOnCre
     baseUrl: 'https://fake',
     async request<T>(method: string, path: string, o?: RequestOptions): Promise<T> {
       calls.push({ method, path, ...(o ? { opts: o } : {}) });
+      if (opts.failOnSuite && method === 'POST' && path.includes('Suites/')) throw new Error('suite caída');
       if (method === 'POST' && path.startsWith('wit/workitems')) {
         creates++;
         if (opts.failOnCreate === creates) throw new Error('boom');
@@ -117,5 +118,12 @@ describe('syncCases', () => {
     expect(body.find((f) => f.path.endsWith('AutomatedTestType'))?.value).toBe('WebdriverIO');
     expect(calls.some((x) => x.path.includes('Suites/7/TestCase'))).toBe(true);
     expect(read('x.feature')).toContain('@smoke @suite-7 @TC-');
+  });
+
+  it('si falla agregar a la suite, registra el TC huérfano y relanza', async () => {
+    const { client } = fakeClient({ failOnSuite: true });
+    const logs: string[] = [];
+    await expect(syncCases({ dir, apply: true, config, client, log: (l) => logs.push(l) })).rejects.toThrow('suite caída');
+    expect(logs).toContain('TC-100 creado pero no agregado a la suite 2');
   });
 });

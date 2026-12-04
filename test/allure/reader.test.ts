@@ -74,4 +74,20 @@ describe('captura de pantalla segura', () => {
   it('acepta un PNG válido dentro del directorio', () => {
     expect(read('ok.png', (d) => copyFileSync(png, join(d, 'ok.png')))).toMatch(/ok\.png$/);
   });
+
+describe('entradas inválidas', () => {
+  it('omite un result.json malformado con una advertencia que nombra el archivo', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rd-'));
+    writeFileSync(join(dir, 'roto-result.json'), '{no es json');
+    writeFileSync(join(dir, 'ok-result.json'), JSON.stringify({ uuid: 'u', name: 'n', status: 'passed' }));
+    const warnings: string[] = [];
+    const results = readAllureResults([dir], (m) => warnings.push(m));
+    expect(results).toHaveLength(1);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('roto-result.json');
+  });
+  it('una carpeta inexistente lanza un error que la nombra', () => {
+    expect(() => readAllureResults(['/no/existe/allure'])).toThrow(/\/no\/existe\/allure/);
+  });
+});
 });

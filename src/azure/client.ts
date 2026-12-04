@@ -80,7 +80,8 @@ export function createClient(cfg: ClientConfig): AzureClient {
           throw notJson();
         }
       }
-      const retryable = response.status === 429 || response.status >= 500;
+      // POST solo reintenta ante 429: un 5xx puede haber confirmado la creación y duplicaría runs o casos.
+      const retryable = response.status === 429 || (method !== 'POST' && response.status >= 500);
       if (retryable && attempt < MAX_RETRIES) {
         await sleep(retryDelay(response, attempt));
         continue;

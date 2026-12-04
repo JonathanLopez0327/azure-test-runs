@@ -76,11 +76,12 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     }
 
     const config = loadConfig(cwd);
-    const pat = readPat(env);
+    // La vista previa de sync-cases no llama a Azure, así que no exige el PAT.
+    const needsClient = command === 'publish' || values.apply;
     const client = createClient({
       organization: config.organization,
       project: config.project,
-      pat,
+      pat: needsClient ? readPat(env) : '',
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
     });
 

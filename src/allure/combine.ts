@@ -10,6 +10,7 @@ export interface CaseResult {
   errorMessage?: string;
   stackTrace?: string;
   comment: string;
+  failedSteps: string[];
   screenshot?: string;
   uuids: string[];
 }
@@ -42,9 +43,13 @@ export function combineByCase(results: NormalizedResult[]): { cases: CaseResult[
       outcome,
       start: Math.min(...items.map((r) => r.start)),
       stop: Math.max(...items.map((r) => r.stop)),
-      comment: items.length > 1 ? items.map((r) => `${r.outcome} · ${r.name}`).join('\n') : '',
+      comment: '',
+      failedSteps: firstFailed?.failedSteps ?? [],
       uuids: items.map((r) => r.uuid),
     };
+    const lines = items.length > 1 ? items.map((r) => `${r.outcome} · ${r.name}`) : [];
+    if (merged.failedSteps.length) lines.push(`Pasos fallidos: ${merged.failedSteps.join('; ')}`);
+    merged.comment = lines.join('\n');
     if (firstFailed?.errorMessage) merged.errorMessage = firstFailed.errorMessage;
     if (firstFailed?.stackTrace) merged.stackTrace = firstFailed.stackTrace;
     const screenshot = firstFailed?.screenshot;

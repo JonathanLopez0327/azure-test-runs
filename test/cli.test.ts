@@ -58,6 +58,23 @@ describe('cli', () => {
     expect(text()).toMatch(/crearía: [1-9]/);
   });
 
+  it('sync-cases sin --apply no exige el PAT ni llama a fetch', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cli-feat-'));
+    cpSync(features, dir, { recursive: true });
+    const fetchImpl = vi.fn();
+    const code = await main(['sync-cases', dir], { env: {}, cwd, log, fetchImpl: fetchImpl as unknown as typeof fetch });
+    rmSync(dir, { recursive: true, force: true });
+    expect(code).toBe(0);
+    expect(text()).not.toContain('AZURE_DEVOPS_PAT');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('sync-cases --apply sin PAT devuelve 1', async () => {
+    const code = await main(['sync-cases', features, '--apply'], { env: {}, cwd, log });
+    expect(code).toBe(1);
+    expect(text()).toContain('AZURE_DEVOPS_PAT');
+  });
+
   it('comando desconocido devuelve 1 con la ayuda', async () => {
     expect(await main(['nada'], { env: {}, cwd, log })).toBe(1);
     expect(text()).toContain('Uso:');

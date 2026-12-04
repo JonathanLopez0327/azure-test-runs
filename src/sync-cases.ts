@@ -87,7 +87,12 @@ export async function syncCases(opts: SyncOptions): Promise<SyncSummary> {
         automatedTestType: config.automatedTestType ?? 'Playwright',
         ...(parametersXml ? { parametersXml } : {}),
       });
-      await addCaseToSuite(client, planId, suiteId, testCaseId);
+      try {
+        await addCaseToSuite(client, planId, suiteId, testCaseId);
+      } catch (err) {
+        log(`TC-${testCaseId} creado pero no agregado a la suite ${suiteId}`);
+        throw err;
+      }
       log(`Caso creado: ${file} :: ${sc.name} -> TC-${testCaseId}`);
       summary.created.push({ file, name: sc.name, testCaseId });
     }

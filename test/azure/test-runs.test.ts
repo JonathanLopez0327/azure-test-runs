@@ -177,4 +177,29 @@ describe('completeRun', () => {
     await completeRun(client, 4, 'Aborted');
     expect(calls[0]).toMatchObject({ method: 'PATCH', path: 'test/Runs/4', opts: { body: { state: 'Aborted' } } });
   });
+
+describe('paginación', () => {
+  it('findRunByFingerprint encuentra el marcador en la segunda página', async () => {
+    const page1 = { value: Array.from({ length: 100 }, (_, i) => ({ id: i + 1, state: 'Completed', comment: 'otro' })) };
+    const page2 = { value: [{ id: 101, state: 'Completed', comment: '[azure-testruns:abc]' }] };
+    const { client, calls } = fakeClient([page1, page2]);
+    expect(await findRunByFingerprint(client, 1, 'abc')).toBe(101);
+    expect(calls.map((c) => c.opts?.query?.$skip)).toEqual([0, 100]);
+  });
+
+  it('findRunByFingerprint devuelve null al agotar las páginas', async () => {
+    const { client } = fakeClient([{ value: [{ id: 1, comment: 'x' }] }]);
+    expect(await findRunByFingerprint(client, 1, 'abc')).toBeNull();
+  });
+
+  it('listRunResults recorre las páginas de 1000', async () => {
+    const mk = (from: number, n: number) => ({
+      value: Array.from({ length: n }, (_, i) => ({ id: from + i, testPoint: { id: String(from + i) } })),
+    });
+    const { client, calls } = fakeClient([mk(1, 1000), mk(1001, 5)]);
+    const res = await listRunResults(client, 9);
+    expect(res).toHaveLength(1005);
+    expect(calls.map((c) => [c.opts?.query?.$top, c.opts?.query?.$skip])).toEqual([[1000, 0], [1000, 1000]]);
+  });
+});
 });
