@@ -11,13 +11,11 @@ Funciona con suites Playwright y WebdriverIO, ESM o CommonJS. Requiere Node 20.1
 
 ## Instalación
 
-Se instala como dependencia git por SSH. La URL es un marcador: reemplace `<org>` y `<proyecto>` cuando el repositorio exista.
-
 ```bash
-npm install --save-dev "git+ssh://git@ssh.dev.azure.com/v3/<org>/<proyecto>/azure-testruns"
+npm install --save-dev azure-testruns
 ```
 
-El paquete se compila solo al instalarse (`prepare`).
+Los reporters usan `@playwright/test` o `@wdio/reporter` de la suite (dependencias opcionales): no hace falta instalar el que no se use.
 
 ## Configuración
 
@@ -268,3 +266,7 @@ npm test          # compila (para la prueba de carga desde CommonJS) y corre vit
 npm run typecheck # tsc --noEmit
 npm run build     # compila a dist/
 ```
+
+## Licencia
+
+MIT

@@ -1,14 +1,35 @@
 {
   "name": "azure-testruns",
   "version": "0.1.0",
-  "description": "CLI que publica resultados de Allure como test runs de Azure DevOps Test Plans y crea casos de prueba desde Gherkin.",
+  "description": "Publica en Azure DevOps Test Plans los resultados de suites Playwright y WebdriverIO mientras corren (o desde Allure) y crea los Test Cases desde Gherkin.",
+  "keywords": [
+    "azure-devops",
+    "test-plans",
+    "test-runs",
+    "playwright",
+    "webdriverio",
+    "reporter",
+    "allure",
+    "gherkin"
+  ],
+  "license": "MIT",
+  "author": "JonathanLopez0327",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JonathanLopez0327/azure-test-runs.git"
+  },
+  "bugs": {
+    "url": "https://github.com/JonathanLopez0327/azure-test-runs/issues"
+  },
+  "homepage": "https://github.com/JonathanLopez0327/azure-test-runs#readme",
   "type": "module",
   "bin": {
     "azure-testruns": "dist/cli.js"
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": "^20.19.0 || >=22.12.0"
@@ -17,7 +38,8 @@
     "build": "tsc -p tsconfig.build.json",
     "test": "npm run build && vitest run",
     "typecheck": "tsc --noEmit",
-    "prepare": "npm run build"
+    "prepare": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm test"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.1",
