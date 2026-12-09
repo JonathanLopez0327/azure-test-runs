@@ -1,5 +1,5 @@
 {
-  "name": "azure-testruns",
+  "name": "@novacomp/azure-testruns",
   "version": "0.1.0",
   "description": "Publica en Azure DevOps Test Plans los resultados de suites Playwright y WebdriverIO mientras corren (o desde Allure) y crea los Test Cases desde Gherkin.",
   "keywords": [
@@ -99,5 +99,8 @@
     "@wdio/reporter": {
       "optional": true
     }
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

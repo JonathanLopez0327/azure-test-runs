@@ -1,4 +1,4 @@
-# azure-testruns
+# @novacomp/azure-testruns
 
 CLI que conecta una suite de pruebas automatizadas con Azure DevOps Test Plans:
 
@@ -12,7 +12,7 @@ Funciona con suites Playwright y WebdriverIO, ESM o CommonJS. Requiere Node 20.1
 ## Instalación
 
 ```bash
-npm install --save-dev azure-testruns
+npm install --save-dev @novacomp/azure-testruns
 ```
 
 Los reporters usan `@playwright/test` o `@wdio/reporter` de la suite (dependencias opcionales): no hace falta instalar el que no se use.
@@ -68,7 +68,7 @@ Requiere `@playwright/test` 1.42 o superior. Ejecute siempre desde la raíz de l
 reporter: [
   ['list'],
   ['allure-playwright', { /* ... */ }],
-  ['azure-testruns/playwright', {
+  ['@novacomp/azure-testruns/playwright', {
     // configuration: 'Android',   // opcional
     // finishTimeoutMs: 60000,     // opcional
   }],
@@ -92,12 +92,12 @@ Si el caso tiene un punto por configuración en la suite y no se indica `configu
 
 ### WebdriverIO
 
-WebdriverIO 9 no resuelve el nombre `'azure-testruns/wdio-service'` como texto: hay que importar las clases en el `wdio.conf`. Requiere `@wdio/reporter` ^9.31.2.
+WebdriverIO 9 no resuelve el nombre `'@novacomp/azure-testruns/wdio-service'` como texto: hay que importar las clases en el `wdio.conf`. Requiere `@wdio/reporter` ^9.31.2.
 
 ```ts
 // wdio.conf.ts
-import AzureTestRunsService from 'azure-testruns/wdio-service';
-import AzureTestRunsReporter from 'azure-testruns/wdio-reporter';
+import AzureTestRunsService from '@novacomp/azure-testruns/wdio-service';
+import AzureTestRunsReporter from '@novacomp/azure-testruns/wdio-reporter';
 
 export const config = {
   // ...
