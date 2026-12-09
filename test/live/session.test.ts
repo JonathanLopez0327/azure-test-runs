@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { AzureError, type AzureClient } from '../../src/azure/client.js';
 import { MemoryRegistry } from '../../src/live/registry.js';
 import { readPendingFiles } from '../../src/live/pending.js';
-import { LiveSession, type LiveSessionOptions, type LiveTestEvent, type PendingFile } from '../../src/live/session.js';
+import { LiveSession, MAX_SCREENSHOTS, type LiveSessionOptions, type LiveTestEvent, type PendingFile } from '../../src/live/session.js';
 
 interface Call {
   method: string;
@@ -30,6 +30,9 @@ function fakeClient(override?: (call: Call, index: number) => 'default' | Promis
       const id = nextRun++;
       runState.set(id, 'InProgress');
       return { id };
+    }
+    if (method === 'GET' && path === 'wit/workitems') {
+      return { value: String(query?.ids).split(',').map((id) => ({ id: Number(id), rev: 1 })) };
     }
     if (method === 'GET' && path.includes('/TestPoint')) {
       const tc = Number(query?.testCaseId);
@@ -236,7 +239,7 @@ describe('LiveSession', () => {
   });
 
   it('401 tras dos subidas: corte, un aviso, ninguna llamada más, run InProgress', async () => {
-    const { client, calls, runState } = fakeClient((_c, i) => (i >= 5 ? new AzureError(401, 'no autorizado') : 'default'));
+    const { client, calls, runState } = fakeClient((_c, i) => (i >= 7 ? new AzureError(401, 'no autorizado') : 'default'));
     const { session, lines, written } = makeSession(client);
     session.onTestEnd(event(tagsFor(1, 11, 101)));
     session.onTestEnd(event(tagsFor(1, 11, 102)));
@@ -247,7 +250,7 @@ describe('LiveSession', () => {
     const summary = await session.finish();
 
     expect(summary.authFailure).toBe(true);
-    expect(calls).toHaveLength(6);
+    expect(calls).toHaveLength(8);
     const warnings = lines.filter((l) => l.includes('rechazó el PAT'));
     expect(warnings).toHaveLength(1);
     expect(summary.pendingCount).toBe(3);
@@ -326,12 +329,12 @@ describe('LiveSession', () => {
   it('la captura que falla (no de credenciales) se avisa y el caso queda subido', async () => {
     const { client, calls } = fakeClient((c) => (c.path.endsWith('/attachments') ? new AzureError(500, 'x') : 'default'));
     const { session, lines } = makeSession(client);
-    session.onTestEnd({ ...event(tagsFor(1, 11, 101), 'failed'), screenshot: import.meta.filename });
+    session.onTestEnd({ ...event(tagsFor(1, 11, 101), 'failed'), screenshots: [import.meta.filename] });
     const summary = await session.finish();
     expect(calls.filter((c) => c.path.endsWith('/attachments'))).toHaveLength(1);
     expect(summary.pendingCount).toBe(0);
     expect(summary.runs[0]!.uploaded).toBe(1);
-    expect(lines.join('\n')).toContain('no se pudo adjuntar la captura de TC-101');
+    expect(lines.join('\n')).toContain('no se pudo adjuntar la captura session.test.ts de TC-101');
   });
 
   it('sin configuración y con varios puntos: avisa una vez por caso cuál usó', async () => {
@@ -377,15 +380,38 @@ describe('LiveSession', () => {
     expect(written[0]!.runs).toEqual([{ planId: 1, name: 'pkg · Plan 1 · 2026-12-04 10:00' }]);
   });
 
-  it('sube la captura solo si el resultado es Failed', async () => {
+  it('sube todas las capturas de cada resultado, también si pasó', async () => {
     const { client, calls } = fakeClient();
     const { session } = makeSession(client);
-    session.onTestEnd({ ...event(tagsFor(1, 11, 101), 'passed'), screenshot: '/no/existe/ok.png' });
-    session.onTestEnd({ ...event(tagsFor(1, 11, 102), 'failed'), screenshot: import.meta.filename });
+    const other = join(dirname(import.meta.filename), 'pending.test.ts');
+    session.onTestEnd({ ...event(tagsFor(1, 11, 101), 'passed'), screenshots: [import.meta.filename, other] });
+    session.onTestEnd({ ...event(tagsFor(1, 11, 102), 'failed'), screenshots: [import.meta.filename] });
     await session.finish();
     const attachments = calls.filter((c) => c.path.endsWith('/attachments'));
-    expect(attachments).toHaveLength(1);
-    expect(attachments[0]!.path).toBe('test/Runs/100/Results/1001/attachments');
+    expect(attachments.map((c) => c.path)).toEqual([
+      'test/Runs/100/Results/1000/attachments',
+      'test/Runs/100/Results/1000/attachments',
+      'test/Runs/100/Results/1001/attachments',
+    ]);
+  });
+
+  it('un segundo evento del mismo caso no repite las capturas ya subidas', async () => {
+    const { client, calls } = fakeClient();
+    const { session } = makeSession(client);
+    session.onTestEnd({ ...event(tagsFor(1, 11, 101), 'passed'), screenshots: [import.meta.filename] });
+    await new Promise((r) => setTimeout(r, 10));
+    session.onTestEnd({ ...event(tagsFor(1, 11, 101), 'passed'), screenshots: [import.meta.filename] });
+    await session.finish();
+    expect(calls.filter((c) => c.path.endsWith('/attachments'))).toHaveLength(1);
+  });
+
+  it(`si falló solo guarda las capturas de la prueba fallida, hasta ${MAX_SCREENSHOTS}`, async () => {
+    const { session, written } = makeSession(null);
+    const many = Array.from({ length: MAX_SCREENSHOTS + 5 }, (_, i) => `/shots/${i}.png`);
+    session.onTestEnd({ ...event(tagsFor(1, 11, 101), 'passed'), screenshots: ['/shots/ok.png'] });
+    session.onTestEnd({ ...event(tagsFor(1, 11, 101), 'failed'), screenshots: many });
+    await session.finish();
+    expect(written[0]!.results[0]!.screenshots).toEqual(many.slice(0, MAX_SCREENSHOTS));
   });
 
   it('onTestEnd nunca lanza, ni con un evento malformado', async () => {

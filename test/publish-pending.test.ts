@@ -34,6 +34,9 @@ function fakeClient(
       if (err) throw err;
       if (method === 'POST' && path === 'test/runs') return { id: nextRun++ } as T;
       if (method === 'GET' && path === 'test/runs') return { value: runsList } as T;
+      if (method === 'GET' && path === 'wit/workitems') {
+        return { value: String(o.query?.ids).split(',').map((id) => ({ id: Number(id), rev: 1 })) } as T;
+      }
       if (method === 'GET' && path.includes('/TestPoint')) return { value: [{ id: Number(o.query?.testCaseId) * 10 }] } as T;
       if (method === 'GET' && /^test\/Runs\/\d+\/results$/.test(path)) return { value: existing } as T;
       if (method === 'POST' && /^test\/Runs\/\d+\/results$/.test(path)) {
@@ -168,6 +171,21 @@ describe('publishPending', () => {
     expect(calls.filter((c) => c.path.includes('/attachments'))).toHaveLength(1);
   });
 
+  it('sube todas las capturas de screenshots, también de un resultado Passed', async () => {
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('x')]);
+    writeFileSync(join(dir, '01-a.png'), png);
+    writeFileSync(join(dir, '02-b.png'), png);
+    const sub = join(dir, 'pend');
+    writePending(sub, file([result(101, { outcome: 'Passed', screenshots: [join(dir, '01-a.png'), join(dir, '02-b.png')] })]));
+    const { client, calls } = fakeClient();
+    const out = await publishPending({ dir: sub, root: dir, client, log });
+    expect(out).toMatchObject({ uploaded: 1, remaining: 0 });
+    expect(calls.filter((c) => c.path.includes('/attachments')).map((c) => (c.body as { fileName: string }).fileName)).toEqual([
+      '01-a.png',
+      '02-b.png',
+    ]);
+  });
+
   it('carpeta vacía o inexistente: nada que hacer', async () => {
     const { client, calls } = fakeClient();
     expect(await publishPending({ dir: join(dir, 'no'), root: dir, client, log })).toEqual({
@@ -271,7 +289,7 @@ describe('publishPending', () => {
     const { client } = fakeClient((c) => (c.path.includes('/attachments') ? new AzureError(500, 'x') : undefined));
     const out = await publishPending({ dir: sub, root: dir, client, log });
     expect(out).toMatchObject({ uploaded: 1, remaining: 0, deleted: [path] });
-    expect(lines.join('\n')).toContain('no se pudo adjuntar la captura de TC-101');
+    expect(lines.join('\n')).toContain('no se pudo adjuntar la captura shot.png de TC-101');
   });
 
   it('sin configuración y con varios puntos: avisa cuál usó', async () => {

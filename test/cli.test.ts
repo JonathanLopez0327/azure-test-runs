@@ -147,9 +147,11 @@ describe('cli', () => {
       const dir = join(cwd, 'otra');
       const path = writePending(dir, pendingFile());
       const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) =>
-        String(url).includes('/TestPoint')
-          ? new Response(JSON.stringify({ value: [{ id: 1010 }] }), { status: 200 })
-          : init?.method === 'POST'
+        String(url).includes('/wit/workitems?')
+          ? new Response(JSON.stringify({ value: [{ id: 101, rev: 1 }] }), { status: 200 })
+          : String(url).includes('/TestPoint')
+            ? new Response(JSON.stringify({ value: [{ id: 1010 }] }), { status: 200 })
+            : init?.method === 'POST'
             ? new Response(JSON.stringify({ value: [{ id: 5 }] }), { status: 200 })
             : new Response('{}', { status: 200 }),
       );

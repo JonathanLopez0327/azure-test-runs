@@ -70,6 +70,7 @@ describe('createLiveSetup', () => {
     const requests: { url: string; body?: string }[] = [];
     const fetchImpl = (async (url: string, init: RequestInit) => {
       requests.push({ url, body: init.body as string | undefined });
+      if (url.includes('/wit/workitems?')) return new Response(JSON.stringify({ value: (new URL(url).searchParams.get('ids') ?? '').split(',').map((id) => ({ id: Number(id), rev: 1 })) }), { status: 200 });
       if (url.includes('/TestPoint')) return new Response(JSON.stringify({ value: [{ id: 30 }] }), { status: 200 });
       if (url.includes('test/runs?')) return new Response(JSON.stringify({ id: 5 }), { status: 200 });
       if (url.includes('/results?')) return new Response(JSON.stringify({ value: [{ id: 50 }] }), { status: 200 });
@@ -99,6 +100,7 @@ describe('createLiveSetup', () => {
         comments.push((JSON.parse(init.body as string) as { comment: string }).comment);
         return new Response(JSON.stringify({ id: 5 }), { status: 200 });
       }
+      if (url.includes('/wit/workitems?')) return new Response(JSON.stringify({ value: (new URL(url).searchParams.get('ids') ?? '').split(',').map((id) => ({ id: Number(id), rev: 1 })) }), { status: 200 });
       if (url.includes('/TestPoint')) return new Response(JSON.stringify({ value: [{ id: 30 }] }), { status: 200 });
       if (url.includes('/results?')) return new Response(JSON.stringify({ value: [{ id: 50 }] }), { status: 200 });
       return new Response('{}', { status: 200 });

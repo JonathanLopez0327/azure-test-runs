@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import { isAuthFailure, type AzureClient } from '../azure/client.js';
 import {
   addResults,
@@ -24,8 +25,8 @@ export interface LiveTestEvent {
   errorMessage?: string;
   stackTrace?: string;
   failedSteps: string[];
-  /** Ya validada por el adaptador. */
-  screenshot?: string;
+  /** Capturas en orden (por step y de fallo); ya validadas por el adaptador. */
+  screenshots?: string[];
   configuration?: string;
 }
 
@@ -75,7 +76,8 @@ interface CaseState {
   synced: number;
   resultVersion: number;
   resultId?: number;
-  shotUploaded?: string;
+  /** Capturas ya adjuntadas (o descartadas tras un error) al resultado. */
+  shotsDone: Set<string>;
   /**
    * Un `addResults` de este caso no tuvo respuesta clara (en vuelo, 5xx, conexión cortada o sin id):
    * el resultado pudo crearse en Azure, así que antes de volver a agregarlo se busca en el run.
@@ -93,8 +95,11 @@ interface Merged {
   errorMessage?: string;
   stackTrace?: string;
   comment?: string;
-  screenshot?: string;
+  screenshots?: string[];
 }
+
+/** Tope de capturas por resultado: cada una es una llamada a Azure. */
+export const MAX_SCREENSHOTS = 50;
 
 export function toOutcome(status: string): Outcome {
   switch (status) {
@@ -132,7 +137,10 @@ function merge(state: CaseState): Merged {
   if (lines.length) merged.comment = lines.join('\n');
   if (firstFailed?.event.errorMessage) merged.errorMessage = firstFailed.event.errorMessage;
   if (firstFailed?.event.stackTrace) merged.stackTrace = firstFailed.event.stackTrace;
-  if (firstFailed?.event.screenshot) merged.screenshot = firstFailed.event.screenshot;
+  // Si falló, la evidencia es la de la prueba que falló; si no, la de todas.
+  const source = firstFailed ? [firstFailed] : items;
+  const shots = [...new Set(source.flatMap((i) => i.event.screenshots ?? []))].slice(0, MAX_SCREENSHOTS);
+  if (shots.length) merged.screenshots = shots;
   return merged;
 }
 
@@ -208,6 +216,7 @@ export class LiveSession {
           version: 0,
           synced: 0,
           resultVersion: 0,
+          shotsDone: new Set(),
           addInFlight: false,
           attempts: 0,
           exhausted: false,
@@ -363,15 +372,16 @@ export class LiveSession {
       state.resultVersion = version;
     }
 
-    if (merged.outcome === 'Failed' && merged.screenshot && state.shotUploaded !== merged.screenshot) {
-      // El resultado ya está guardado: la captura es de mejor esfuerzo y no deja el caso pendiente.
+    // El resultado ya está guardado: las capturas son de mejor esfuerzo y no dejan el caso pendiente.
+    for (const shot of merged.screenshots ?? []) {
+      if (state.shotsDone.has(shot)) continue;
       try {
-        await addResultScreenshot(this.guard(), runId, state.resultId!, merged.screenshot);
+        await addResultScreenshot(this.guard(), runId, state.resultId!, shot);
       } catch (err) {
         if (err instanceof BreakerOpen || isAuthFailure(err)) throw err;
-        this.safeLog(`Plan ${planId}: no se pudo adjuntar la captura de TC-${testCaseId} (${describeError(err)}); el resultado sí se subió.`);
+        this.safeLog(`Plan ${planId}: no se pudo adjuntar la captura ${basename(shot)} de TC-${testCaseId} (${describeError(err)}); el resultado sí se subió.`);
       }
-      state.shotUploaded = merged.screenshot;
+      state.shotsDone.add(shot);
     }
     state.synced = version;
   }
@@ -393,7 +403,9 @@ export class LiveSession {
       if (s.configuration !== undefined) item.configuration = s.configuration;
       if (s.resultId !== undefined) item.resultId = s.resultId;
       if (s.addInFlight) item.addInFlight = true;
-      if (m.screenshot) item.screenshot = m.screenshot;
+      // Solo las que faltan: si el resultado ya existe en Azure, publish-pending no las repite.
+      const shots = (m.screenshots ?? []).filter((x) => !s.shotsDone.has(x));
+      if (shots.length) item.screenshots = shots;
       return item;
     });
   }

@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { FullConfig, FullResult, Reporter, Suite, TestCase, TestResult, TestStep } from '@playwright/test/reporter';
 import { safeScreenshot } from '../core/screenshot.js';
 import { readPackageName } from '../live/package-name.js';
@@ -25,6 +27,41 @@ function failedSteps(steps: readonly TestStep[] | undefined, out: string[] = [])
     if (step.category === 'test.step' && step.error) out.push(step.title);
     failedSteps(step.steps, out);
   }
+  return out;
+}
+
+/** Nombre de archivo legible a partir del nombre del adjunto (el título del step, por ejemplo). */
+function fileNameFor(index: number, name: string): string {
+  const clean = name
+    .replace(/[^\p{L}\p{N} ._-]/gu, '_')
+    .replace(/\.png$/i, '')
+    .trim()
+    .slice(0, 80);
+  return `${String(index + 1).padStart(2, '0')}-${clean || 'captura'}.png`;
+}
+
+/**
+ * Todas las imágenes PNG que la prueba adjuntó, en orden: las de archivo (la captura de fallo de
+ * Playwright) y las que vienen en memoria (las capturas por step), que se guardan dentro de `root`.
+ */
+function collectScreenshots(test: TestCase, result: TestResult, root: string): string[] {
+  const out: string[] = [];
+  const pngs = result.attachments.filter((a) => a.contentType === 'image/png' && (a.path || a.body));
+  const dir = join(root, 'azure-testruns', `${test.id}-r${result.retry}`);
+  pngs.forEach((a, i) => {
+    try {
+      let file = a.path;
+      if (!file && a.body) {
+        mkdirSync(dir, { recursive: true });
+        file = join(dir, fileNameFor(i, a.name));
+        writeFileSync(file, a.body);
+      }
+      const safe = file ? safeScreenshot(root, file) : undefined;
+      if (safe) out.push(safe);
+    } catch {
+      // Una captura que no se puede guardar no impide subir las demás.
+    }
+  });
   return out;
 }
 
@@ -79,12 +116,9 @@ export default class AzureTestRunsReporter implements Reporter {
       if (result.error?.stack) event.stackTrace = stripAnsi(result.error.stack);
       if (this.options.configuration !== undefined) event.configuration = this.options.configuration;
 
-      const shot = result.attachments.find((a) => a.contentType === 'image/png' && a.path);
-      if (shot?.path) {
-        const root = test.parent?.project()?.outputDir ?? this.config?.projects[0]?.outputDir ?? this.config?.rootDir;
-        const safe = root ? safeScreenshot(root, shot.path) : undefined;
-        if (safe) event.screenshot = safe;
-      }
+      const root = test.parent?.project()?.outputDir ?? this.config?.projects[0]?.outputDir ?? this.config?.rootDir;
+      const screenshots = root ? collectScreenshots(test, result, root) : [];
+      if (screenshots.length) event.screenshots = screenshots;
       this.session.onTestEnd(event);
     } catch {
       // Nada del reporter debe llegar a Playwright.

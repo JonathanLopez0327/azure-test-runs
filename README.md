@@ -2,7 +2,7 @@
 
 CLI que conecta una suite de pruebas automatizadas con Azure DevOps Test Plans:
 
-- Los **reporters en vivo** (Playwright y WebdriverIO) publican cada resultado en Azure DevOps mientras corre la suite, en un test run por plan, con el error y la captura del fallo.
+- Los **reporters en vivo** (Playwright y WebdriverIO) publican cada resultado en Azure DevOps mientras corre la suite, en un test run por plan, con el error y, en Playwright, las capturas de pantalla que adjuntó la prueba.
 - `publish` hace lo mismo a partir de los resultados de Allure de una corrida ya terminada (alternativa).
 - `publish-pending` sube los resultados que el reporter no pudo subir.
 - `sync-cases` crea los Test Cases de Azure a partir de los `.feature` (Gherkin) y escribe el tag `@TC-<id>` en cada escenario.
@@ -85,6 +85,8 @@ reporter: [
 Solo se sube el **último intento** de cada prueba: un reintento que pasa cuenta como `Passed`.
 
 Los mensajes de error se suben sin los códigos de color (ANSI) que agrega Playwright.
+
+**Capturas.** Se adjuntan al resultado todas las imágenes PNG que la prueba adjuntó, en orden y con cualquier resultado (también `Passed`): la captura de fallo de Playwright y las que la suite adjunta en memoria (por ejemplo, una por step con `testInfo.attach` o Allure). Las que vienen en memoria se guardan en `<outputDir>/azure-testruns/` con el nombre `NN-<nombre del adjunto>.png`. Si la prueba falló, solo se suben las del intento fallido. Tope: 50 por resultado, 5 MB cada una. Los videos y traces no se suben.
 
 Si el caso tiene un punto por configuración en la suite y no se indica `configuration`, se usa el primero y se avisa una vez por caso: `TC-<id> tiene varios puntos (<nombres>); se usó "<nombre>". Indique la configuración.`
 

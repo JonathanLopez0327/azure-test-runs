@@ -17,6 +17,9 @@ export interface PendingResult {
   errorMessage?: string;
   stackTrace?: string;
   comment?: string;
+  /** Capturas a adjuntar al resultado, en orden. */
+  screenshots?: string[];
+  /** Formato anterior (una sola captura); se sigue leyendo. */
   screenshot?: string;
   /** Un `addResults` de este caso quedó sin respuesta: el resultado pudo crearse en Azure. */
   addInFlight?: boolean;
@@ -70,7 +73,8 @@ function isPendingFile(v: unknown): v is PendingFile {
       typeof x.planId === 'number' &&
       typeof x.suiteId === 'number' &&
       typeof x.testCaseId === 'number' &&
-      (x.screenshot === undefined || typeof x.screenshot === 'string')
+      (x.screenshot === undefined || typeof x.screenshot === 'string') &&
+      (x.screenshots === undefined || (Array.isArray(x.screenshots) && x.screenshots.every((s) => typeof s === 'string')))
     );
   };
   return f.runs.every(validRun) && f.results.every(validResult) && (f.unlinkable ?? []).every(validResult);

@@ -105,16 +105,36 @@ export async function updateResults(client: AzureClient, runId: number, updates:
   }
 }
 
+/** Revisión actual de cada Test Case: Azure la exige en los resultados de un run con plan. */
+async function getTestCaseRevisions(client: AzureClient, ids: number[]): Promise<Map<number, number>> {
+  const res = await client.request<{ value?: { id: number; rev: number }[] }>('GET', 'wit/workitems', {
+    query: { ids: [...new Set(ids)].join(','), fields: 'System.Rev' },
+  });
+  return new Map((res?.value ?? []).map((w) => [w.id, w.rev]));
+}
+
 /** Agrega resultados a un run (sin points previos); devuelve los ids creados en el mismo orden. */
 export async function addResults(client: AzureClient, runId: number, results: NewResult[]): Promise<number[]> {
   const ids: number[] = [];
   for (let i = 0; i < results.length; i += BATCH_SIZE) {
-    const body = results.slice(i, i + BATCH_SIZE).map(({ testPointId, testCaseId, ...rest }) => ({
-      testPoint: { id: String(testPointId) },
-      testCase: { id: String(testCaseId) },
-      state: 'Completed',
-      ...rest,
-    }));
+    const batch = results.slice(i, i + BATCH_SIZE);
+    const revisions = await getTestCaseRevisions(
+      client,
+      batch.map((r) => r.testCaseId),
+    );
+    const body = batch.map(({ testPointId, testCaseId, ...rest }) => {
+      const testCaseRevision = revisions.get(testCaseId);
+      if (testCaseRevision === undefined) {
+        throw new Error(`Azure DevOps no devolvió la revisión del caso TC-${testCaseId}.`);
+      }
+      return {
+        testPoint: { id: String(testPointId) },
+        testCase: { id: String(testCaseId) },
+        testCaseRevision,
+        state: 'Completed',
+        ...rest,
+      };
+    });
     const res = await client.request<{ value: { id: number }[] }>('POST', `test/Runs/${runId}/results`, { body });
     ids.push(...res.value.map((r) => r.id));
   }

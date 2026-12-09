@@ -29,6 +29,8 @@ function fakeFetch() {
     calls.push({ method: init.method, url, body });
     let payload: unknown = {};
     if (init.method === 'POST' && url.includes('/test/runs?')) payload = { id: 77 };
+    else if (url.includes('/wit/workitems?'))
+      payload = { value: (new URL(url).searchParams.get('ids') ?? '').split(',').map((id) => ({ id: Number(id), rev: 1 })) };
     else if (url.includes('/TestPoint')) payload = { value: [{ id: 9, configuration: { name: 'x' } }] };
     else if (init.method === 'POST' && /results\?/.test(url)) payload = { value: (body as unknown[]).map(() => ({ id: nextResult++ })) };
     return new Response(JSON.stringify(payload), { status: 200 });
@@ -42,6 +44,7 @@ function config(rootDir: string, outputDir: string): FullConfig {
 
 function test_(tags: string[], retries = 0, outputDir = '/nope'): TestCase {
   return {
+    id: 'test-1',
     title: 'Escenario',
     tags,
     retries,
@@ -186,6 +189,34 @@ describe('reporter de Playwright', () => {
     expect(() => reporter.onTestEnd(undefined as unknown as TestCase, undefined as unknown as TestResult)).not.toThrow();
     await expect(reporter.onEnd(end)).resolves.toBeUndefined();
     restore();
+  });
+
+  it('sube todas las capturas PNG, también las que vienen en memoria, con el nombre del step', async () => {
+    const cwd = suiteDir();
+    const out = join(cwd, 'test-results');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(out);
+    writeFileSync(join(out, 'test-failed-1.png'), PNG);
+    const { reporter, f, restore } = make(cwd, { AZURE_TESTRUNS: 'on', AZURE_DEVOPS_PAT: 'x' });
+    reporter.onBegin(config(cwd, out), {} as Suite);
+    reporter.onTestEnd(
+      test_(tags, 0, out),
+      result({
+        status: 'passed',
+        attachments: [
+          { name: 'Given que estoy en la pantalla de ingreso', contentType: 'image/png', body: PNG },
+          { name: 'notas', contentType: 'text/plain', body: Buffer.from('x') },
+          { name: 'Then veo el menú / principal', contentType: 'image/png', body: PNG },
+          { name: 'screenshot', contentType: 'image/png', path: join(out, 'test-failed-1.png') },
+        ],
+      }),
+    );
+    await reporter.onEnd(end);
+    restore();
+    const names = f.calls
+      .filter((c) => c.url.includes('/attachments'))
+      .map((c) => (c.body as { fileName: string }).fileName);
+    expect(names).toEqual(['01-Given que estoy en la pantalla de ingreso.png', '02-Then veo el menú _ principal.png', 'test-failed-1.png']);
   });
 
   it('sube la captura PNG dentro de outputDir y no la de fuera', async () => {

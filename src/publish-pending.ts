@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import { rmSync } from 'node:fs';
 import { isAuthFailure, type AzureClient } from './azure/client.js';
 import {
@@ -183,14 +184,14 @@ export async function publishPending(opts: PublishPendingOptions): Promise<Publi
         keep.resultId = resultId;
         delete keep.addInFlight;
 
-        if (r.outcome === 'Failed' && r.screenshot) {
-          const shot = safeScreenshot(opts.root, r.screenshot);
-          // El resultado ya está guardado: la captura es de mejor esfuerzo.
+        // El resultado ya está guardado: las capturas son de mejor esfuerzo.
+        for (const file of r.screenshots ?? (r.screenshot ? [r.screenshot] : [])) {
+          const shot = safeScreenshot(opts.root, file);
           try {
             if (shot) await addResultScreenshot(client, runId, resultId, shot);
           } catch (err) {
             if (isAuthFailure(err)) throw err;
-            log(`Plan ${r.planId}: no se pudo adjuntar la captura de TC-${r.testCaseId} (${describe(err)}); el resultado sí se subió.`);
+            log(`Plan ${r.planId}: no se pudo adjuntar la captura ${basename(file)} de TC-${r.testCaseId} (${describe(err)}); el resultado sí se subió.`);
           }
         }
         summary.uploaded++;

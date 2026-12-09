@@ -123,8 +123,11 @@ describe('createRun sin points', () => {
 });
 
 describe('addResults', () => {
-  it('envía el cuerpo y devuelve los ids en orden', async () => {
-    const { client, calls } = fakeClient([{ value: [{ id: 11 }, { id: 12 }] }]);
+  it('envía el cuerpo con la revisión de cada caso y devuelve los ids en orden', async () => {
+    const { client, calls } = fakeClient([
+      { value: [{ id: 100, rev: 3 }, { id: 101, rev: 1 }] },
+      { value: [{ id: 11 }, { id: 12 }] },
+    ]);
     const ids = await addResults(client, 7, [
       {
         testPointId: 4,
@@ -139,12 +142,14 @@ describe('addResults', () => {
       { testPointId: 5, testCaseId: 101, testCaseTitle: 'U', outcome: 'Passed', startedDate: 's', completedDate: 'e', durationInMs: 1 },
     ]);
     expect(ids).toEqual([11, 12]);
-    expect(calls[0].method).toBe('POST');
-    expect(calls[0].path).toBe('test/Runs/7/results');
-    expect(calls[0].opts?.body).toEqual([
+    expect(calls[0]).toMatchObject({ method: 'GET', path: 'wit/workitems', opts: { query: { ids: '100,101', fields: 'System.Rev' } } });
+    expect(calls[1].method).toBe('POST');
+    expect(calls[1].path).toBe('test/Runs/7/results');
+    expect(calls[1].opts?.body).toEqual([
       {
         testPoint: { id: '4' },
         testCase: { id: '100' },
+        testCaseRevision: 3,
         testCaseTitle: 'T',
         state: 'Completed',
         outcome: 'Failed',
@@ -156,6 +161,7 @@ describe('addResults', () => {
       {
         testPoint: { id: '5' },
         testCase: { id: '101' },
+        testCaseRevision: 1,
         testCaseTitle: 'U',
         state: 'Completed',
         outcome: 'Passed',
@@ -164,6 +170,15 @@ describe('addResults', () => {
         durationInMs: 1,
       },
     ]);
+  });
+
+  it('falla si Azure no devuelve la revisión de un caso', async () => {
+    const { client } = fakeClient([{ value: [] }]);
+    await expect(
+      addResults(client, 7, [
+        { testPointId: 4, testCaseId: 100, testCaseTitle: 'T', outcome: 'Passed', startedDate: 's', completedDate: 'e', durationInMs: 1 },
+      ]),
+    ).rejects.toThrow('TC-100');
   });
 });
 

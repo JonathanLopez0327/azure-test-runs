@@ -31,6 +31,8 @@ function fakeFetch(opts: { delayMs?: number; gate?: Promise<void> } = {}) {
     if (opts.delayMs) await new Promise((r) => setTimeout(r, opts.delayMs));
     let payload: unknown = {};
     if (init.method === 'POST' && url.includes('/test/runs?')) payload = { id: 77 };
+    else if (url.includes('/wit/workitems?'))
+      payload = { value: (new URL(url).searchParams.get('ids') ?? '').split(',').map((id) => ({ id: Number(id), rev: 1 })) };
     else if (url.includes('/TestPoint'))
       payload = {
         value: [
